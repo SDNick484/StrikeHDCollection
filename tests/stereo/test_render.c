@@ -130,9 +130,12 @@ static int eyes_untouched(const eyes *e)
 /* The picture both eyes start from: the ordinary frame enlarged, or the HD frame. */
 typedef struct { const uint32_t *px; int pitch, div, n, scale; } source;
 
+/* What is wanted where the source runs out: 0 = the backdrop (vdp_stereo.bare). */
+static uint32_t bare;
+
 static uint32_t source_at(const source *s, int X, int Y)
 {
-    if (X < 0 || X >= s->n * s->scale) return vdp_color(g_cram[BACK]);
+    if (X < 0 || X >= s->n * s->scale) return bare ? bare : vdp_color(g_cram[BACK]);
     return s->px[(size_t)(Y / s->div) * (size_t)s->pitch + (size_t)(X / s->div)];
 }
 
@@ -185,7 +188,7 @@ static void run_plain(int ext, int crop, int scale, const int16_t *disp,
     vdp_render(ref, VDP_MAX_W, &o);
 
     eyes e = eyes_new(n, crop, scale);
-    vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch };
+    vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, bare };
     o.stereo = &st;
     o.parallel = parallel;
     memset(low, 0, sizeof low);
@@ -215,7 +218,7 @@ static void test_ordinary_frame(void)
     int16_t disp[VDP_H];
     flat_table(disp, 9);
     eyes e = eyes_new(320 + 2 * EXT, 4, 4);
-    vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch };
+    vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
     o.stereo = &st;
     vdp_render(low, VDP_MAX_W, &o);
     CHECK(!memcmp(low, first, sizeof low));
@@ -263,6 +266,12 @@ static void test_no_margin(void)
     run_plain(0, 0, 2, disp, NULL, __LINE__);
     flat_table(disp, 5000);                 /* moved out altogether */
     run_plain(0, 0, 4, disp, NULL, __LINE__);
+    /* the test aid: what is missing, and nothing else, in a colour of its own */
+    bare = 0xFFFF01FEu;
+    flat_table(disp, 30);
+    run_plain(0, 3, 4, disp, NULL, __LINE__);
+    run_plain(0, 0, 4, disp, NULL, __LINE__);
+    bare = 0;
 }
 
 /* As wide as the renderer goes, and a request for more. */
@@ -346,7 +355,7 @@ static void test_priority(void)
         put16(PLANE_B + (uint32_t)(cell * 64 + cell + 1) * 2, entry(3, idx[B] >> 4, pb, 0));
 
         eyes e = eyes_new(320, crop, scale);
-        vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch };
+        vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
         vdp_render_opts o = { 0 };
         o.stereo = &st;
         vdp_render(low, VDP_MAX_W, &o);
@@ -374,7 +383,7 @@ static void test_display_off(void)
         busy_scene(shadow);
         g_vreg[1] = 0;
         eyes e = eyes_new(320, 4, 4);
-        vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch };
+        vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
         vdp_render_opts o = { 0 };
         o.stereo = &st;
         vdp_render(low, VDP_MAX_W, &o);
@@ -431,7 +440,7 @@ static void test_hd_pack(void)
                 if (i < 3) flat_table(disp, ds[i]);
                 else for (int l = 0; l < VDP_H; l++) disp[l] = (int16_t)(l % 21 - 10);
                 eyes e = eyes_new(n, crop, S);
-                vdp_stereo st = { S, crop, disp, { e.fb[0], e.fb[1] }, e.pitch };
+                vdp_stereo st = { S, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
                 o.stereo = &st;
                 memset(low, 0, sizeof low);
                 vdp_render(low, VDP_MAX_W, &o);
@@ -445,7 +454,7 @@ static void test_hd_pack(void)
             uint32_t *keep = pack.fb;
             pack.fb = NULL;
             eyes e = eyes_new(n, 6, S);
-            vdp_stereo st = { S, 6, disp, { e.fb[0], e.fb[1] }, e.pitch };
+            vdp_stereo st = { S, 6, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
             o.stereo = &st;
             vdp_render(low, VDP_MAX_W, &o);
             source src = { low, VDP_MAX_W, S, n, S };
@@ -463,7 +472,7 @@ static void test_refused(void)
     busy_scene(0);
     make_pack(2);
     eyes e = eyes_new(320, 4, 4);
-    const vdp_stereo good = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch };
+    const vdp_stereo good = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
     vdp_stereo st = good;
     vdp_render_opts o = { 0 };
     o.stereo = &st;

@@ -37,6 +37,7 @@
 #include "musicpack.h"
 #include "crt.h"
 #include "sfxmix.h"
+#include "stereo.h"
 #include "modplay.h"
 
 static void music_stop(void);
@@ -65,9 +66,10 @@ static char *pref;                          /* settings/save folder, ends in a s
 static char settings_path[1024], controls_path[1024], stats_path[1024];
 static const game_module *game;
 
-static uint32_t fb[VDP_MAX_W * VDP_H];
-static int fb_w = 320;
-/* HD packs: frame composed at hd.scale x into hdfb when a pack is active */
+static uint32_t fb_mem[VDP_MAX_W * VDP_H];  /* the frame as rendered */
+static uint32_t *fb = fb_mem;               /* the part to show: without the stereo margin */
+static int fb_w = 320;                      /* its width */
+/* HD packs: frame composed at hd.scale x into hdfb_mem when a pack is active */
 static vdp_hd hd;
 static uint64_t render_ns, render_frames;
 
@@ -126,7 +128,7 @@ static void pool_stop(void)
     for (int k = 0; k < pool.n; k++) SDL_WaitThread(pool.th[k], NULL);
     pool.n = 0;
 }   /* DS_PROFILE=1 prints the average at exit */
-static uint32_t *hdfb;
+static uint32_t *hdfb_mem, *hdfb;            /* as fb_mem and fb */
 static int hd_on;                            /* last frame was composed in HD */
 static SDL_Texture *hdtex;
 static char dump_dir[1100];
@@ -177,13 +179,18 @@ static int att_on;                          /* the emulation is running the laun
 static int sandbox;                         /* hidden frames (minimap capture): no host effects */
 static unsigned sandbox_pad;                /* buttons held during hidden frames */
 
+/* Scale of the HD pack in use, 0 without one. */
+static int active_pack_scale(void) { return g_set.hd_graphics && hdfb_mem ? hdpack_scale() : 0; }
+
 static void on_vblank(void)
 {
     if (sandbox) return;
     if (att_on) {                            /* launcher background: plain 4:3 */
         static const vdp_render_opts plain = { 0, 0, 0 };
-        vdp_render(fb, VDP_MAX_W, &plain);
+        vdp_render(fb_mem, VDP_MAX_W, &plain);
+        fb = fb_mem;
         fb_w = vdp_display_width();
+        stereo_begin_frame(0, fb_w, 0);
         return;
     }
     /* Widescreen only applies to the scrolling playfield; other screens
@@ -213,16 +220,23 @@ static void on_vblank(void)
      * to x + 512 and shows as a sliver in the right-hand extension. */
     ropts.wide_sprites = active && !SDL_getenv("DS_9BIT_SPRITES");   /* test: the old 9-bit read, to compare */
     ws_planes_ok = active && game->ws_world;
-    if (active && game->ws_world && ropts.ext_left > 56) {
+    int n = ropts.ext_left + vdp_display_width() + ropts.ext_right;   /* the rendered width */
+    ropts.stereo = stereo_begin_frame(play, n, active_pack_scale());
+    if (ropts.stereo) {
+        ropts.parallel = pool_run;
+        if (!pool.done) pool_start();
+    }
+    /* stereo: at every width, so that the margin holds real map */
+    if (active && game->ws_world && (ropts.ext_left > 56 || ropts.stereo)) {
         ropts.world[0] = &wp[0];
         ropts.world[1] = &wp[1];
         ropts.wide_sprites = 1;
     }
     ropts.hd = NULL;
     hd_on = 0;
-    if (g_set.hd_graphics && hdpack_scale() && hdfb) {
+    if (active_pack_scale()) {
         hdpack_update(&hd);
-        hd.fb = hdfb;
+        hd.fb = hdfb_mem;
         hd.pitch = VDP_MAX_W * 4;
         ropts.hd = &hd;
         ropts.parallel = pool_run;
@@ -230,29 +244,33 @@ static void on_vblank(void)
         hd_on = 1;
     }
     uint64_t t0 = SDL_GetTicksNS();
-    vdp_render(fb, VDP_MAX_W, &ropts);
+    vdp_render(fb_mem, VDP_MAX_W, &ropts);
     render_ns += SDL_GetTicksNS() - t0; render_frames++;
-    fb_w = ropts.ext_left + vdp_display_width() + ropts.ext_right;
     if (g_set.hd_dump && game) {
-        int n = hdpack_dump(dump_dir, fb_w);
+        int fresh = hdpack_dump(dump_dir, n);
         static int total;
-        if (n) { total += n; char m[96]; SDL_snprintf(m, sizeof m, "HD dump: %d new graphics", total); say(m); }
+        if (fresh) { total += fresh; char m[96]; SDL_snprintf(m, sizeof m, "HD dump: %d new graphics", total); say(m); }
     }
     if (ropts.ext_left && !active && hd_on) {
         int S = hd.scale;
         for (int y = 0; y < VDP_H * S; y++) {
-            uint32_t *row = hdfb + (size_t)y * hd.pitch;
+            uint32_t *row = hdfb_mem + (size_t)y * hd.pitch;
             for (int x = 0; x < ropts.ext_left * S; x++) row[x] = 0xFF000000u;
-            for (int x = (fb_w - ropts.ext_right) * S; x < fb_w * S; x++) row[x] = 0xFF000000u;
+            for (int x = (n - ropts.ext_right) * S; x < n * S; x++) row[x] = 0xFF000000u;
         }
     }
     if (ropts.ext_left && !active) {
         for (int y = 0; y < VDP_H; y++) {
-            uint32_t *row = fb + y * VDP_MAX_W;
+            uint32_t *row = fb_mem + y * VDP_MAX_W;
             for (int x = 0; x < ropts.ext_left; x++) row[x] = 0xFF000000u;
-            for (int x = fb_w - ropts.ext_right; x < fb_w; x++) row[x] = 0xFF000000u;
+            for (int x = n - ropts.ext_right; x < n; x++) row[x] = 0xFF000000u;
         }
     }
+    /* Everything that shows or saves the frame reads it here: hide the margin. */
+    int crop = stereo_crop();
+    fb = fb_mem + crop;
+    fb_w = n - 2 * crop;
+    if (hd_on) hdfb = hdfb_mem + crop * hd.scale;
 }
 
 static void on_frame(void)
@@ -601,6 +619,9 @@ static void apply_ws(void)
     if (ext > 56 && !(game && game->ws_world)) ext = 56;
     if (ext > max_ext) ext = max_ext;
     if ((VDP_MAX_W - 320) / 2 < ext) ext = (VDP_MAX_W - 320) / 2 / 8 * 8;
+    int most = SDL_min(max_ext, (VDP_MAX_W - 320) / 2);
+    if (!(game && game->ws_world)) most = SDL_min(most, 56);
+    ext = stereo_widen(ext, most, active_pack_scale());
     g_ws_ext = ext;
     g_ws_win = ext < 56 ? ext : 56;
     ropts.ext_left = ropts.ext_right = ext;
@@ -1454,10 +1475,11 @@ static void draw_threat_markers(void)
     int dbg = SDL_getenv("DS_THREAT_DEBUG") != NULL;     /* test: mark the on-screen ones too */
     float kx = game_dst.w / fb_w, ky = game_dst.h / VDP_H;
     float cxp = fb_w * 0.5f, cyp = VDP_H * 0.5f;        /* picture centre, game pixels */
+    int ext = ropts.ext_left - stereo_crop();           /* extension on show */
     float t = (float)(SDL_GetTicks() % 1000000) / 1000.0f;
     if (dbg && mmd_ok && mmd.have_player) {
         float vx, vy;
-        ui_to_virtual(game_dst.x + (ropts.ext_left + mmd.px - camx) * kx, game_dst.y + (mmd.py - camy) * ky, &vx, &vy);
+        ui_to_virtual(game_dst.x + (ext + mmd.px - camx) * kx, game_dst.y + (mmd.py - camy) * ky, &vx, &vy);
         ui_frame(vx - 8, vy - 8, 16, 16, 2, ui_rgba(60, 120, 255, 255));
         static int warped;
         if (SDL_getenv("DS_THREAT_WARP") && !warped && threats.n && threats.live[0]) {   /* test only (Desert) */
@@ -1465,11 +1487,11 @@ static void draw_threat_markers(void)
             uint32_t pl = (uint32_t)R32(0xFF251C) & 0xFFFFFF, pos = (uint32_t)R32(pl + 0x28) & 0xFFFFFF;
             gen_write16(pos, (uint16_t)(threats.lx[0] + 90)); gen_write16(pos + 4, (uint16_t)(threats.ly[0] + 30));
         }
-        SDL_Log("threat dbg: frame %llu player %d,%d cam %d,%d ext %d fb_w %d threats %d", (unsigned long long)g_frame, mmd.px, mmd.py, camx, camy, ropts.ext_left, fb_w, threats.n);
+        SDL_Log("threat dbg: frame %llu player %d,%d cam %d,%d ext %d fb_w %d threats %d", (unsigned long long)g_frame, mmd.px, mmd.py, camx, camy, ext, fb_w, threats.n);
     }
     for (int i = 0; i < threats.n; i++) {
         if (!threats.live[i]) continue;                  /* not in play: it can't shoot */
-        float sx = (float)(ropts.ext_left + threats.lx[i] - camx), sy = (float)(threats.ly[i] - camy);
+        float sx = (float)(ext + threats.lx[i] - camx), sy = (float)(threats.ly[i] - camy);
         if (dbg) SDL_Log("threat live %d at screen %.0f,%.0f frame %llu", i, sx, sy, (unsigned long long)g_frame);
         int on = sx >= -8 && sx < fb_w + 8 && sy >= -8 && sy < VDP_H + 8;
         float vx, vy, s;
@@ -1547,6 +1569,12 @@ static void save_bmp(const char *dir)
         ? SDL_CreateSurfaceFrom(fb_w * hd.scale, VDP_H * hd.scale, SDL_PIXELFORMAT_XRGB8888, hdfb, VDP_MAX_W * 4 * 4)
         : SDL_CreateSurfaceFrom(fb_w, VDP_H, SDL_PIXELFORMAT_XRGB8888, fb, VDP_MAX_W * 4);
     if (s) { SDL_SaveBMP(s, path); SDL_DestroySurface(s); }
+    for (int eye = 0; eye < 2 && stereo_live(); eye++) {      /* the true left and right, whatever the swap setting */
+        SDL_snprintf(path, sizeof path, "%s/frame_%06llu_%c.bmp", dir, (unsigned long long)g_frame, eye ? 'R' : 'L');
+        s = SDL_CreateSurfaceFrom(stereo_eye_w(), VDP_H * stereo_scale(), SDL_PIXELFORMAT_XRGB8888,
+                                  (void *)stereo_eye(eye ^ g_set.stereo_swap), stereo_pitch() * 4);
+        if (s) { SDL_SaveBMP(s, path); SDL_DestroySurface(s); }
+    }
 }
 
 static void save_screen(const char *path)
@@ -2922,7 +2950,8 @@ static void inject_test_input(void)
         /* "+Name" holds the key down, "-Name" lets it go, "Name" taps it */
         const char *nm = keys[i].s;
         int hold = nm[0] == '+' ? 1 : nm[0] == '-' ? -1 : 0;
-        SDL_Event k = { 0 };
+        SDL_Event k;
+        SDL_zero(k);
         k.key.scancode = SDL_GetScancodeFromName(hold ? nm + 1 : nm);
         k.key.key = SDL_GetKeyFromScancode(k.key.scancode, 0, false);
         if (hold) input_test_key(k.key.scancode, hold > 0);
@@ -3466,7 +3495,7 @@ static void load_hd_pack(void)
     SDL_CreateDirectory(dir);
     SDL_snprintf(dump_dir, sizeof dump_dir, "%shd_dump/%s/", pref, game->id);
     if (n) {
-        if (!hdfb) hdfb = SDL_calloc((size_t)VDP_MAX_W * 4 * VDP_H * 4, 4);
+        if (!hdfb_mem) hdfb = hdfb_mem = SDL_calloc((size_t)VDP_MAX_W * 4 * VDP_H * 4, 4);
         if (!hdtex) {
             hdtex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, VDP_MAX_W * 4, VDP_H * 4);
             if (!hdtex) hdtex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, VDP_MAX_W * 4, VDP_H * 4);
@@ -3506,6 +3535,7 @@ static void make_hd_pack(void)
     g_start_campaign = 0;
     game_boot(game);
     load_hd_pack();
+    apply_ws();                      /* the stereo margin depends on the pack's scale */
     if (aud) SDL_ClearAudioStream(aud);
     say(ok == 2 ? "HD pack built with xBRZ: the AI upscaler needs a Vulkan graphics card"
                : ok ? "HD pack built" : "HD pack build cancelled");
@@ -3603,6 +3633,7 @@ static void extract_begin(settings_t *saved)
     g_set.hd_dump = 1;
     g_set.hd_graphics = 0;
     g_set.widescreen = WS_32_9;
+    g_set.stereo = 0;
     g_set.sprite_flicker = 0;
     g_set.status_hud = 0;
     use_script = 0;
@@ -3865,7 +3896,7 @@ int main(int argc, char **argv)
             const char *c = SDL_strchr(argv[i], ':');
             rw_test_n = c ? SDL_strtoll(c + 1, 0, 10) : 60;
         }
-        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; }
+        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; stereo_mark_bare(); }
         else if (!strcmp(argv[i], "--inputs") && i + 1 < argc) script = argv[++i];
         else if ((!strcmp(argv[i], "--key") || !strcmp(argv[i], "--screen-shot")) && i + 1 < argc) {
             timed_t *t = argv[i][2] == 'k' ? &keys[nkeys < 63 ? nkeys++ : 63] : &shots[nshots < 63 ? nshots++ : 63];

@@ -40,6 +40,7 @@ static const char *const WINMODE[] = { "Windowed", "Borderless Fullscreen", "Exc
 static const char *const RENDERER[] = { "Automatic", "OpenGL (GPU)", "Software" };
 static const char *const ASPECT[] = { "TV Shape (original)", "Square Pixels", "Stretch to Window" };
 static const char *const WIDE[] = { "Off (4:3)", "16:10", "16:9", "21:9", "32:9", "Match window" };
+static const char *const STEREO[] = { "Off", "Side by Side" };
 static const char *const SCALING[] = { "Sharp", "Integer Only", "Smooth", "Pixelated" };
 static const char *const SCANS[] = { "Off", "Light", "Medium", "Strong" };
 static const char *const CRTS[] = { "Off", "TV (composite)", "TV (S-Video)", "Monitor (RGB)" };
@@ -77,6 +78,12 @@ static item tab_picture[] = {
     { IT_CHOICE, "Minimap Threats", "Marks enemy guns and missiles (the pause map's AAA, Rapier and other enemy entries) near you in red. Off keeps the original challenge.", &g_set.minimap_threats, OFF_ON, 2 },
     { IT_CHOICE, "Minimap Position", "Which corner the minimap sits in. Hold the menu button (Back / Esc) or press M to show or hide it.", &g_set.minimap_pos, MMPOS, 4 },
     { IT_CHOICE, "HD Graphics", "Uses replacement art from an HD pack in the packs folder, when one is installed.", &g_set.hd_graphics, OFF_ON, 2 },
+};
+static item tab_3d[] = {
+    { IT_CHOICE, "Stereo 3D", "Shows the battlefield in depth on a 3D display or glasses that take a side by side picture.", &g_set.stereo, STEREO, 2 },
+    { IT_SLIDER, "3D Depth", "How far the top of the battlefield recedes behind the bottom.", &g_set.stereo_depth, 0, 0, 0, 100, 5, "%" },
+    { IT_SLIDER, "3D Convergence", "How far up the picture the ground meets the screen: everything below that comes out toward you.", &g_set.stereo_converge, 0, 0, 0, 100, 5, "%" },
+    { IT_CHOICE, "3D Swap Eyes", "Exchanges the left and right pictures, for a display that shows them the wrong way round.", &g_set.stereo_swap, OFF_ON, 2 },
 };
 static item tab_audio[] = {
     { IT_CHOICE, "Edition", "Genesis, Amiga, or Remaster: the best of both, as players rated them. Sets the options below.", &g_set.edition, EDITION, 4 },
@@ -129,10 +136,11 @@ static item tab_cheats[] = {
 static struct { const char *name; item *it; int n; } tabs[] = {
 #define N(a) (int)(sizeof a / sizeof a[0])
     { "Display", tab_display, N(tab_display) }, { "Picture", tab_picture, N(tab_picture) },
+    { "3D", tab_3d, N(tab_3d) },
     { "Audio", tab_audio, N(tab_audio) }, { "System", tab_system, N(tab_system) },
 #undef N
 };
-#define NTABS 4
+#define NTABS 5
 
 /* ---------------- state ---------------- */
 enum { M_RESUME, M_SAVE, M_LOAD, M_SETTINGS, M_CONTROLS, M_CHEATS, M_STATS, M_RESTART, M_SWITCH, M_QUIT, M_COUNT };
@@ -695,8 +703,9 @@ static void draw_settings(void)
         if (it->kind != IT_BUTTON) {
             draw_arrow(vx - 4, iy + 18, 8, 1, f ? C_ACCENT : C_DIM);
             draw_arrow(vx + vw + 4, iy + 18, 8, 0, f ? C_ACCENT : C_DIM);
-            add_hit(vx - 16, iy, 40, 52, 1, i, -1);
-            add_hit(vx + vw - 16, iy, 40, 52, 1, i, +1);
+            /* exactly one row high, so that neighbours never overlap */
+            add_hit(vx - 16, iy - dy - 4, 40, step, 1, i, -1);
+            add_hit(vx + vw - 16, iy - dy - 4, 40, step, 1, i, +1);
         } else {
             draw_arrow(vx + vw + 4, iy + 18, 8, 0, f ? C_ACCENT : C_DIM);
         }

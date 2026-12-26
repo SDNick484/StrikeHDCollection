@@ -57,6 +57,7 @@ typedef struct {
     const int16_t *line_disp;   /* VDP_H entries */
     uint32_t *fb[2];            /* left, right; XRGB */
     int pitch;                  /* in pixels, at least (n - 2 * crop) * scale */
+    uint32_t bare;              /* tests: the colour for sub-pixels no layer reaches; 0 = the backdrop, as usual */
 } vdp_stereo;
 
 typedef struct {
