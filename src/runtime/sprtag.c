@@ -28,6 +28,7 @@ typedef struct {
 
 int g_sprtag_on;
 static int force_on = -1;           /* DS_SPRTAG; -1: the environment is not read yet */
+static int missed;                  /* the game emitted sprites while tagging was off */
 static tag_slot live[SPR_MAX];      /* the table in VRAM */
 static tag_slot pending[SPR_MAX];   /* Urban Strike's table in RAM */
 
@@ -41,10 +42,17 @@ static int read_env(void)
     return g_sprtag_on | force_on;
 }
 
-/* One test while tagging is off (after the first call, which reads the environment). */
+/* One test while tagging is off (after the first call, which reads the
+ * environment). Turned on again, it starts from a clean table: Urban Strike's
+ * first copy would otherwise bring back tags from before the gap. */
 static inline int tagging(void)
 {
-    return (g_sprtag_on | force_on) && (force_on >= 0 || read_env());
+    if (!(g_sprtag_on | force_on) || (force_on < 0 && !read_env())) {
+        missed = 1;
+        return 0;
+    }
+    if (missed) sprtag_reset();
+    return 1;
 }
 
 /* Only ROM and RAM: reading an I/O address could change the machine's state. */
@@ -120,6 +128,7 @@ void sprtag_reset(void)
 {
     memset(live, 0, sizeof live);
     memset(pending, 0, sizeof pending);
+    missed = 0;
 }
 
 /* ---- log for tools/stereo_tags_check.py ---- */
@@ -144,7 +153,7 @@ static void log_frame(void)
         uint16_t s = vram16(e + 2), xw = vram16(e + 6);
         int y = (vram16(e) & 0x3FF) - 128, x = (g_ws_ext ? (int16_t)xw : xw & 0x1FF) - 128;
         int w = (((s >> 10) & 3) + 1) * 8, h = (((s >> 8) & 3) + 1) * 8;
-        int vis = x + w > 0 && x < width && y + h > 0 && y < 224;
+        int vis = x + w > -g_ws_ext && x < width + g_ws_ext && y + h > 0 && y < 224;
         spr_tag t;
         fprintf(log_out, "spr %d %d %d %d %d %04X %d ", index, x, y, w, h, vram16(e + 4), vis);
         if (sprtag_get(index, &t))

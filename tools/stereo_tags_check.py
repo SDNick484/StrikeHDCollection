@@ -12,16 +12,24 @@ tools/make_inputs.py makes inputs that fly around. The log holds every sprite ta
 entry the renderer walks in every frame, with its tag or "none".
 
 The first form fails when fewer than 99.9 percent of the visible sprites on the playfield
-have a tag, when the parts of an object do not have the same ground point, when a shadow in
-Desert or Jungle Strike has a height, or when the run has too few playfield frames.
+have a tag, when a tag places its part away from the sprite that carries it, when the
+parts of an object do not have the same ground point, when a shadow in Desert or Jungle
+Strike has a height, or when the run has too few playfield frames.
 The second form compares a run resumed from a save state (LOG2, ds_test --load) with the
-run the state came from: a resumed frame may lack tags, but may never have different ones.
+run the state came from: the first few resumed frames may lack tags, but no frame may have
+different ones. ds_test --load starts with an empty tag table, so this does not show that
+old tags are rejected; tests/stereo/test_sprtag.c does.
 """
 import argparse
 import collections
 import sys
 
 MIN_SHARE = 99.9
+# The middle of a sprite is this close, in pixels, to where the game placed the part it
+# belongs to. The real distances stay below 80; a tag of another object is often farther.
+MAX_OFFSET = 96
+# A resumed run has all its tags again after this many frames.
+RELOAD_FRAMES = 4
 
 Spr = collections.namedtuple("Spr", "index x y w h tile vis tag")
 Tag = collections.namedtuple("Tag", "obj part gx gy h shadow screen")
@@ -48,7 +56,7 @@ def frames(path):
 
 def check(path, min_frames):
     count = collections.Counter()
-    tables, errors = set(), []
+    tables, errors, far = set(), [], (0, 0)
 
     def error(frame, text):
         count["errors"] += 1
@@ -69,6 +77,12 @@ def check(path, min_frames):
             t = s.tag
             if not t:
                 continue
+            # Not the hidden ones: outside the picture the 9-bit x position wraps.
+            if s.vis:
+                dx, dy = abs(s.x + s.w // 2 - t.gx), abs(s.y + s.h // 2 - (t.gy - t.h))
+                far = max(far[0], dx), max(far[1], dy)
+                if max(dx, dy) > MAX_OFFSET:
+                    error(num, f"entry {s.index}: {dx}, {dy} pixels from its part {t.part:06X}")
             count["shadow"] += t.shadow
             count["flying"] += not t.shadow and t.h > 0
             count["screen"] += t.screen
@@ -90,6 +104,7 @@ def check(path, min_frames):
           + ", ".join(f"${t:04X}" for t in sorted(tables)))
     print(f"  visible sprites with a tag: {count['visible tagged']}/{count['visible']} ({share:.3f}%), "
           f"all entries: {count['all tagged']}/{count['all']}")
+    print(f"  farthest visible sprite from its part (x, y): {far}")
     print(f"  shadow {count['shadow']}, above the ground {count['flying']}, screen space {count['screen']}")
     print(f"  objects with several parts (each on one ground point): {count['objects with parts']}")
     for e in errors:
@@ -108,6 +123,7 @@ def check_resumed(path, resumed):
     after = {num: sprites for num, _, _, _, sprites in frames(resumed)}
     count = collections.Counter()
     late = None
+    first = min(after) if after else 0
     for num, play, _, _, sprites in frames(path):
         if num not in after or not play:
             continue
@@ -117,14 +133,20 @@ def check_resumed(path, resumed):
         for a, b in zip(sprites, after[num]):
             if b.tag and b.tag != a.tag:
                 return [f"frame {num}: entry {a.index} has {b.tag}, {a.tag} in the uninterrupted run"]
+            count["same"] += b.tag is not None
             if a.tag and not b.tag:
                 count["missing"] += 1
                 late = num
-    first = min(after) if after else 0
     print(f"{resumed}: {count['frames']} playfield frames compared from frame {first}, none with a wrong tag")
     print(f"  tags missing after the load: {count['missing']}"
           + (f", the last in frame {late}" if late is not None else ""))
-    return [] if count["frames"] else ["no playfield frame in both runs"]
+    if not count["frames"]:
+        return ["no playfield frame in both runs"]
+    if not count["same"]:
+        return ["the resumed run has no tags"]
+    if late is not None and late >= first + RELOAD_FRAMES:
+        return [f"tags still missing {late - first} frames after the load"]
+    return []
 
 
 def main():
