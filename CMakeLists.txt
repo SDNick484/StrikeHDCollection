@@ -38,13 +38,14 @@ endforeach()
 # ---- hardware model: bus, VDP, renderer, Z80, YM2612, PSG ----
 add_library(ds_hw STATIC
     src/hw/genesis.c src/hw/sound.c src/hw/vdp_render.c src/hw/ym2612_ymfm.cpp
+    src/stereo/stereo_depth.c src/stereo/stereo_warp.c
     third_party/z80/z80.c
     third_party/ymfm/src/ymfm_opn.cpp third_party/ymfm/src/ymfm_adpcm.cpp third_party/ymfm/src/ymfm_ssg.cpp)
-target_include_directories(ds_hw PUBLIC src src/hw PRIVATE third_party/z80 third_party/ymfm/src)
+target_include_directories(ds_hw PUBLIC src src/hw src/stereo PRIVATE third_party/z80 third_party/ymfm/src)
 target_compile_options(ds_hw PRIVATE ${DS_FLAGS})
 
 # ---- recompiled games + CPU runtime ----
-add_library(ds_core STATIC src/runtime/cpu.c src/util/sha1.c ${DS_GAME_SOURCES})
+add_library(ds_core STATIC src/runtime/cpu.c src/runtime/sprtag.c src/util/sha1.c ${DS_GAME_SOURCES})
 target_include_directories(ds_core PUBLIC src src/runtime games)
 target_link_libraries(ds_core PUBLIC ds_hw)
 target_compile_options(ds_core PRIVATE ${DS_FLAGS})
@@ -93,7 +94,7 @@ if(DS_BUILD_HOST)
     set(DS_HOST_SOURCES src/host/main.c src/host/input.c src/host/settings.c
         src/host/ui.c src/host/menu.c src/host/embedded_fonts.c src/host/hdpack.c
         src/host/rewind.c src/host/stats.c src/host/amiga.c src/host/sfxmix.c src/host/modplay.c
-        src/host/amiga_vm.c src/host/musicpack.c
+        src/host/amiga_vm.c src/host/musicpack.c src/host/stereo.c
         src/host/crt.c src/host/crt_shaders.c)
     if(WIN32)
         list(APPEND DS_HOST_SOURCES res/desertstrikehd.rc)

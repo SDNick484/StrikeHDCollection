@@ -44,6 +44,22 @@ typedef struct {
     const vdp_hd_tile *tile[2048];
 } vdp_hd;
 
+/* Stereo output: when set, two more pictures are composed after the ordinary frame, one per
+ * eye, at `scale` times the size: (n - 2 * crop) * scale wide, VDP_H * scale high, where n is
+ * the rendered width (ext_left + display width + ext_right). line_disp[VDP_H] is the disparity
+ * of every layer's pixels on each line (sub-pixels, positive = behind the screen). The ordinary
+ * frame is unchanged. A request that breaks a limit below, or has a NULL pointer, is skipped
+ * without notice: fb keeps its old contents. crop must cover the largest shift
+ * (stereo_margin_px), or the backdrop shows at the picture's edges. */
+typedef struct {
+    int scale;                  /* 1..4; must equal hd->scale when HD composition is active */
+    int crop;                   /* game pixels dropped from each side, 0 or more, less than n / 2 */
+    const int16_t *line_disp;   /* VDP_H entries */
+    uint32_t *fb[2];            /* left, right; XRGB */
+    int pitch;                  /* in pixels, at least (n - 2 * crop) * scale */
+    uint32_t bare;              /* tests: the colour for sub-pixels no layer reaches; 0 = the backdrop, as usual */
+} vdp_stereo;
+
 typedef struct {
     int ext_left, ext_right;   /* extra pixels each side (widescreen) */
     int sprite_limits;         /* 1: hardware per-line sprite limits (flicker); 0: unlimited */
@@ -54,6 +70,7 @@ typedef struct {
     const vdp_hd *hd;          /* optional HD composition */
     /* optional: run fn(ctx, l0, l1) over lines [0, n) split across threads */
     void (*parallel)(void (*fn)(void *ctx, int l0, int l1), void *ctx, int n);
+    const vdp_stereo *stereo;   /* optional stereo composition */
     uint32_t *fb_lo; int pitch_lo;   /* internal */
 } vdp_render_opts;
 

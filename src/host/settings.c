@@ -26,6 +26,7 @@ void settings_defaults(settings_t *s)
     s->scanlines = SCAN_OFF;
     s->sprite_flicker = 1;
     s->widescreen = WS_OFF;
+    s->stereo_depth = 50;
     s->hd_graphics = 1;
     s->status_hud = 1;
     s->minimap = 1;
@@ -65,6 +66,7 @@ void settings_defaults(settings_t *s)
     X(window_w, 320, 16384) X(window_h, 224, 16384) X(vsync, 0, 1) X(show_fps, 0, 1) X(renderer, 0, RENDERER_COUNT - 1) \
     X(aspect, 0, ASPECT_COUNT - 1) X(scaling, 0, SCALE_COUNT - 1) X(scanlines, 0, SCAN_COUNT - 1) \
     X(sprite_flicker, 0, 1) X(widescreen, 0, WS_COUNT - 1) \
+    X(stereo, 0, 1) X(stereo_depth, 0, 100) X(stereo_converge, 0, 100) X(stereo_swap, 0, 1) \
     X(volume, 0, 100) X(fm_level, 0, 150) X(psg_level, 0, 150) X(mute_unfocused, 0, 1) \
     X(ff_speed, 2, 8) X(pause_unfocused, 0, 1) X(hd_graphics, 0, 1) X(hd_dump, 0, 1) X(authentic_speed, 0, 1) X(status_hud, 0, 1) X(launcher_intros, 0, 1) X(continue_prompt, 0, 1) X(difficulty, 0, 2) X(crt, 0, 3) X(crt_curved, 0, 1) X(strafe_speed, 0, 2) X(rstick_strafe, 0, 1) X(minimap_pos, 0, 3) X(hud_pos, 0, 3) X(hud_scale, 50, 200) X(minimap_threats, 0, 1) X(threat_markers, 0, 1) X(armor_warning, 0, 1) \
     X(minimap, 0, 1) X(minimap_size, 0, 60) X(hd_style, 0, 1) \

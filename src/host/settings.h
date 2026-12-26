@@ -33,6 +33,10 @@ typedef struct {
     int crt_curved;           /* curved glass */
     int sprite_flicker;       /* 1 = original per-line sprite limits */
     int widescreen;           /* WS_* */
+    int stereo;               /* stereo 3D: 0 off, 1 side by side */
+    int stereo_depth;         /* 0-100 % of the strongest depth (STEREO_STRENGTH_MAX) */
+    int stereo_converge;      /* 0-100: how far up the picture the ground meets the screen */
+    int stereo_swap;          /* 1 = exchange the eyes */
     int hd_graphics;          /* use HD packs when present */
     int status_hud;           /* armour/fuel/load/lives overlay */
     int minimap;              /* pause-map overlay in the lower left */

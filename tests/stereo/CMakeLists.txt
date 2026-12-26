@@ -7,12 +7,30 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(STEREO_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../src/stereo)
+set(HW_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../src/hw)
 
 enable_testing()
 
-add_executable(test_depth test_depth.c ${STEREO_DIR}/stereo_depth.c)
-target_include_directories(test_depth PRIVATE ${STEREO_DIR})
+function(stereo_test name)
+    add_executable(test_${name} test_${name}.c ${ARGN})
+    target_include_directories(test_${name} PRIVATE ${STEREO_DIR})
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test_${name} PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME stereo_${name} COMMAND test_${name})
+endfunction()
+
+stereo_test(depth ${STEREO_DIR}/stereo_depth.c)
+stereo_test(warp ${STEREO_DIR}/stereo_warp.c ${STEREO_DIR}/stereo_depth.c)
+# The real renderer, which includes the composition (vdp_stereo.inc); the
+# test stands in for the rest of the hardware model.
+stereo_test(render ${HW_DIR}/vdp_render.c ${STEREO_DIR}/stereo_warp.c ${STEREO_DIR}/stereo_depth.c)
+target_include_directories(test_render PRIVATE ${HW_DIR})
+# The sprite tags, with the hardware model and the games stood in for by the test.
+set(SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+stereo_test(sprtag ${SRC_DIR}/runtime/sprtag.c)
+target_include_directories(test_sprtag PRIVATE ${SRC_DIR} ${SRC_DIR}/runtime ${SRC_DIR}/../games)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(test_depth PRIVATE -Wall -Wextra -Werror)
+    target_compile_options(test_sprtag PRIVATE -Wno-misleading-indentation)   # one-line helpers in cpu.h
 endif()
-add_test(NAME stereo_depth COMMAND test_depth)
+set_tests_properties(stereo_sprtag PROPERTIES ENVIRONMENT "DS_SPRTAG=0")   # not forced on
