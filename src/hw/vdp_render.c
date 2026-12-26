@@ -292,6 +292,9 @@ static void compose_hd_lines(void *ctx, int l0, int l1)
     }
 }
 
+static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal, const uint32_t *pal_s,
+                           const uint32_t *pal_h, int bgi, int sh);    /* vdp_stereo.inc */
+
 void vdp_render(uint32_t *fb, int pitch, const vdp_render_opts *o)
 {
     int h40 = (g_vreg[12] & 0x81) != 0;
@@ -380,6 +383,7 @@ void vdp_render(uint32_t *fb, int pitch, const vdp_render_opts *o)
         if (o->parallel) o->parallel(compose_hd_lines, &job, VDP_H);
         else compose_hd_lines(&job, 0, VDP_H);
     }
+    compose_stereo(o, n, pal, pal_s, pal_h, bgi, sh);
 }
 
 void vdp_render_used_tiles(uint8_t used[2048], int n)
@@ -392,3 +396,5 @@ void vdp_render_used_tiles(uint8_t used[2048], int n)
                 if (v[k] & LR_TILED) used[LR_TILE(v[k])] |= (uint8_t)(1u << LR_PAL(v[k]));
         }
 }
+
+#include "vdp_stereo.inc"
