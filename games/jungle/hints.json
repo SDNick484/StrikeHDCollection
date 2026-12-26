@@ -109,6 +109,10 @@
     "0012EC": {
       "post": "if (g_music_hook) { int r_ = g_music_hook((int)(uint8_t)R.d[0]); g_music_ctx = 0; if (r_ == 1) goto L_001304; if (r_ == 2) SET_DB(0, 0); }",
       "note": "sound command to the Z80 driver (the byte d0, written to $A01FFF): songs and effects alike. Hook result 1: skip it (the bus request just made is released at $001304); 2: send 0 instead"
+    },
+    "042EE4": {
+      "post": "spr_tag_direct(1, R.d[2], R.a[0], R.a[1]);",
+      "note": "sprite table entry written straight to the VDP (this is its 4th and last word, x; a0 = the object, a1 = the part, d2 = the entries so far + 1): tags it with its ground point and height for stereo 3D"
     }
   }
 }

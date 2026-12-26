@@ -7,6 +7,7 @@
 #define DS_CPU_H
 #include <stdint.h>
 #include "../hw/genesis.h"
+#include "sprtag.h"
 
 typedef struct {
     uint32_t d[8], a[8];
