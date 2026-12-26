@@ -1,6 +1,6 @@
 # Stereo 3D for XR glasses: design
 
-Status: proposed, awaiting the owner's approval. No code has been written.
+Status: approved by the owner on 2026-12-26.
 
 ## Intent
 
@@ -151,8 +151,9 @@ already tested.
    This needs a patch in each game's sprite builder, which has to be found first. If it cannot be
    found for a game, that game keeps its sprites on the ground.
 
-Each milestone ends with a short checklist for the glasses. Milestone 2 does not start until
-milestone 1 has been looked at on the device.
+Each milestone ends with a short checklist for the glasses. The owner has since asked for all
+three milestones to be built straight through, so the checklists are run together at the end, and
+the defaults are tuned then.
 
 ## Testing
 
