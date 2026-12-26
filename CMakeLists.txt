@@ -44,7 +44,7 @@ target_include_directories(ds_hw PUBLIC src src/hw PRIVATE third_party/z80 third
 target_compile_options(ds_hw PRIVATE ${DS_FLAGS})
 
 # ---- recompiled games + CPU runtime ----
-add_library(ds_core STATIC src/runtime/cpu.c src/util/sha1.c ${DS_GAME_SOURCES})
+add_library(ds_core STATIC src/runtime/cpu.c src/runtime/sprtag.c src/util/sha1.c ${DS_GAME_SOURCES})
 target_include_directories(ds_core PUBLIC src src/runtime games)
 target_link_libraries(ds_core PUBLIC ds_hw)
 target_compile_options(ds_core PRIVATE ${DS_FLAGS})

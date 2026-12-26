@@ -126,6 +126,10 @@
     "005E36": {
       "post": "g_music_ctx = 1;",
       "note": "campaign briefing music (table $95C by campaign) is about to be requested: tells the music hook where it comes from"
+    },
+    "00BFD0": {
+      "post": "spr_tag_direct(0, R.d[2], R.a[0], R.a[1]);",
+      "note": "sprite table entry written straight to the VDP (this is its 4th and last word, x; a0 = the object, a1 = the part, d2 = the entries so far + 1): tags it with its ground point and height for stereo 3D"
     }
   }
 }

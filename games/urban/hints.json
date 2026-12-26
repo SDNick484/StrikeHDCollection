@@ -108,6 +108,18 @@
     "000822": {
       "post": "if (g_music_hook) { int r_ = g_music_hook((int)(int16_t)R.d[0]); g_music_ctx = 0; if (r_ == 1) goto L_000896; if (r_ == 2) SET_DW(0, 0); }",
       "note": "song request (d0: a song 1-62, 0 stop, negative nothing; from $007CDC / $007D02, which send 63 and up to the effects at $0007E0): the host can play a replacement. Hook result 1: skip it (to the rts; nothing is pushed yet); 2: stop the Genesis song instead"
+    },
+    "00D188": {
+      "post": "spr_tag_buffered(R.a[0], R.a[1], R.a[3]);",
+      "note": "sprite table entry appended to the buffer at $FF4A00 (priority tested for each sprite; a0 = the object, a1 = the part, a3 = past the entry): tags it with its ground point and height for stereo 3D"
+    },
+    "00D222": {
+      "post": "spr_tag_buffered(R.a[0], R.a[1], R.a[3]);",
+      "note": "sprite table entry appended to the buffer at $FF4A00 (one priority test for the whole part; a0 = the object, a1 = the part, a3 = past the entry): tags it with its ground point and height for stereo 3D"
+    },
+    "00752A": {
+      "post": "spr_tag_commit();",
+      "note": "the sprite buffer is copied to VRAM in vblank: its tags become the current ones"
     }
   }
 }
