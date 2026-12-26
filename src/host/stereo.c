@@ -11,6 +11,7 @@
 static stereo_params par;
 static int16_t line_disp[STEREO_LINES];
 static int crop, ready;
+static uint32_t bare;                       /* 0 except in tests */
 
 /* The last frame, which a settings change must not relabel */
 static uint32_t *eye_fb[2];
@@ -22,6 +23,7 @@ int stereo_scale(void) { return live_scale; }
 int stereo_eye_w(void) { return live_w; }
 int stereo_pitch(void) { return EYE_PITCH; }
 int stereo_crop(void) { return crop; }
+void stereo_mark_bare(void) { bare = STEREO_BARE; }
 const uint32_t *stereo_eye(int eye) { return eye_fb[(eye != 0) ^ (g_set.stereo_swap != 0)]; }
 
 /* Both eyes at the largest size, once: changing a setting never reallocates. */
@@ -65,7 +67,7 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
     if (par.scale != (pack_scale ? pack_scale : PLAIN_SCALE)) return NULL;
     if (n > VDP_MAX_W || n - 2 * crop != par.width_px) return NULL;
     req = (vdp_stereo){ .scale = par.scale, .crop = crop, .line_disp = line_disp,
-                        .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH };
+                        .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH, .bare = bare };
     live = 1;
     live_scale = par.scale;
     live_w = par.width_px * par.scale;

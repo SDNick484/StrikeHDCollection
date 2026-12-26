@@ -2950,7 +2950,8 @@ static void inject_test_input(void)
         /* "+Name" holds the key down, "-Name" lets it go, "Name" taps it */
         const char *nm = keys[i].s;
         int hold = nm[0] == '+' ? 1 : nm[0] == '-' ? -1 : 0;
-        SDL_Event k = { 0 };
+        SDL_Event k;
+        SDL_zero(k);
         k.key.scancode = SDL_GetScancodeFromName(hold ? nm + 1 : nm);
         k.key.key = SDL_GetKeyFromScancode(k.key.scancode, 0, false);
         if (hold) input_test_key(k.key.scancode, hold > 0);
@@ -3895,7 +3896,7 @@ int main(int argc, char **argv)
             const char *c = SDL_strchr(argv[i], ':');
             rw_test_n = c ? SDL_strtoll(c + 1, 0, 10) : 60;
         }
-        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; }
+        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; stereo_mark_bare(); }
         else if (!strcmp(argv[i], "--inputs") && i + 1 < argc) script = argv[++i];
         else if ((!strcmp(argv[i], "--key") || !strcmp(argv[i], "--screen-shot")) && i + 1 < argc) {
             timed_t *t = argv[i][2] == 'k' ? &keys[nkeys < 63 ? nkeys++ : 63] : &shots[nshots < 63 ? nshots++ : 63];

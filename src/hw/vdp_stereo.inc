@@ -89,6 +89,7 @@ static void compose_stereo_line(const stereo_job *J, int line, int eye)
                 any |= v[k] & LR_TILED && hd->tile[LR_TILE(v[k])];
             }
             flat = stereo_flat(J, v[0], v[1], v[2], &lvl);
+            if (J->st->bare && at[0] < 0 && at[1] < 0 && at[2] < 0) flat = J->st->bare;
             nl = 0;
             if (any) {
                 /* as in compose_hd_lines: drop the operator, then line up the

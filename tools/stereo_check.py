@@ -22,7 +22,7 @@ LINES = 224
 SAMPLE = 16             # lines checked in each frame, spread from top to bottom
 SEARCH = 64             # offsets tried either way, in sub-pixels (more when R is larger)
 MATCH = 0.90            # share of the overlapping pixels that must be equal
-EDGE_AREA = 100         # game pixels: a smaller strip at an edge may well be plain ground
+BARE = array("I", bytes((255, 1, 254, 255)))[0]     # STEREO_BARE in src/host/stereo.h
 DECIDED = 4             # sampled lines that must pin down one offset, or the check proves little
 
 
@@ -34,6 +34,7 @@ def fail(msg):
 def ground_disp(rng, converge, line):
     """stereo_ground_disp, from the range on."""
     last = LINES - 1
+    converge = min(max(converge, 0), 100)
     num = rng * ((last - line) * 100 - converge * last)
     den = last * 100
     return -((-num + den // 2) // den) if num < 0 else (num + den // 2) // den
@@ -83,21 +84,13 @@ def check_columns(name, eye, pic):
             fail("%s: eye %s column %d is a single colour over all lines" % (name, eye, x))
 
 
-def check_edges(name, eye, pic, args):
-    """Without a margin, a line moved by s uncovers s sub-pixels of backdrop at
-    one edge. The backdrop can have the colour of the ground, so look at all of
-    that area together: real map has some detail in it."""
-    for side in ("left", "right"):
-        seen = set()
-        area = 0
-        for y in range(pic.h):
-            s = eye_shift(ground_disp(args.range, args.converge, y // args.scale), eye)
-            row = pic.row(y)
-            strip = row[:max(s, 0)] if side == "left" else row[pic.w + min(s, 0):]
-            area += len(strip)
-            seen.update(strip)
-        if len(seen) == 1 and area >= EDGE_AREA * args.scale ** 2:
-            fail("%s: eye %s shows bare backdrop at the %s edge" % (name, eye, side))
+def check_bare(name, eye, pic, scale):
+    """The host paints what no layer reaches in a colour of its own."""
+    if BARE not in pic.px:
+        return
+    y, x = divmod(pic.px.index(BARE), pic.w)
+    fail("%s line %d: eye %s has bare sub-pixels, %d in all, the first in column %d of %d"
+         % (name, y // scale, eye, pic.px.count(BARE), x, pic.w))
 
 
 def check_frame(path, args):
@@ -118,6 +111,7 @@ def check_frame(path, args):
     else:
         fail("%s: the ordinary frame is %dx%d, the eyes are %dx%d" % (name, plain.w, plain.h, left.w, left.h))
     for eye, pic in (("L", left), ("R", right)):
+        check_bare(name, eye, pic, scale)
         check_columns(name, eye, pic)
 
     if args.range == 0:
@@ -151,8 +145,6 @@ def check_frame(path, args):
             shift = eye_shift(want, eye)
             if match(src, row, shift) < MATCH:
                 fail("%s line %d: eye %s is not the ordinary frame moved by %d" % (name, line, eye, shift))
-    for eye, pic in (("L", left), ("R", right)):
-        check_edges(name, eye, pic, args)
     if decided < DECIDED:
         fail("%s: only %d of %d lines have enough detail to measure" % (name, decided, SAMPLE))
     print("%s ok: %dx%d, disparity %d (top) to %d (bottom), %d of %d lines measured without a tie"

@@ -27,4 +27,11 @@ int  stereo_crop(void);                  /* of that extension, the game pixels p
  * NULL when it gets no eye pictures. Decides what stereo_live() says. */
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale);
 
+/* Tests (--shot-every): from now on, sub-pixels of the eye pictures that no
+ * layer reaches get STEREO_BARE instead of the backdrop, which can look like
+ * the ground. The console can't make that colour; tools/stereo_check.py looks
+ * for it. */
+#define STEREO_BARE 0xFFFF01FEu
+void stereo_mark_bare(void);
+
 #endif
