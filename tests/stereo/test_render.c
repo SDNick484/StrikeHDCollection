@@ -157,6 +157,19 @@ static void check_eyes(const eyes *e, const source *s, int crop, const int16_t *
 
 static void flat_table(int16_t *t, int d) { for (int l = 0; l < VDP_H; l++) t[l] = (int16_t)d; }
 
+/* Uneven pieces, last lines first: no line may depend on another. */
+static int pieces;
+static void split(void (*fn)(void *ctx, int l0, int l1), void *ctx, int n)
+{
+    for (int l1 = n; l1 > 0; l1 -= 37) {
+        fn(ctx, l1 > 37 ? l1 - 37 : 0, l1);
+        pieces++;
+    }
+}
+
+/* Planes in world coordinates for run_plain, as the host's wide views use; NULL = from VRAM. */
+static const vdp_world_plane *worlds[2];
+
 /* Render with stereo and no HD pack, and check both eyes and the ordinary frame. */
 static void run_plain(int ext, int crop, int scale, const int16_t *disp,
                       void (*parallel)(void (*)(void *, int, int), void *, int), int at)
@@ -164,6 +177,8 @@ static void run_plain(int ext, int crop, int scale, const int16_t *disp,
     static uint32_t ref[VDP_MAX_W * VDP_H];
     vdp_render_opts o = { 0 };
     o.ext_left = o.ext_right = ext;
+    o.world[0] = worlds[0]; o.world[1] = worlds[1];
+    o.wide_sprites = worlds[0] != NULL;
     int n = 320 + 2 * ext;
     if (n > VDP_MAX_W) n = VDP_MAX_W;
     memset(ref, 0, sizeof ref);
@@ -214,26 +229,26 @@ static void test_ordinary_frame(void)
 
 static void test_shifts(void)
 {
-    static const int scales[] = { 2, 4 };
     static const int ds[] = { 0, 1, 6, 7, -7, 16, -20 };
     int16_t disp[VDP_H];
     for (int shadow = 0; shadow < 2; shadow++)
-        for (int s = 0; s < 2; s++) {
+        for (int S = 1; S <= 4; S++) {
+            const int crop = 10 / S + 1;    /* covers the largest shift below */
             busy_scene(shadow);
             flat_table(disp, 0);
-            run_plain(EXT, 0, scales[s], disp, NULL, __LINE__);
+            run_plain(EXT, 0, S, disp, NULL, __LINE__);
             for (int i = 0; i < (int)(sizeof ds / sizeof *ds); i++) {
                 flat_table(disp, ds[i]);
-                run_plain(EXT, 5, scales[s], disp, NULL, __LINE__);
+                run_plain(EXT, crop, S, disp, NULL, __LINE__);
             }
             /* a tilted ground, from behind the screen to in front of it */
-            stereo_params p = { 320, scales[s], STEREO_STRENGTH_MAX, 50 };
+            stereo_params p = { 320, S, STEREO_STRENGTH_MAX, 50 };
             stereo_line_table(&p, disp);
             CHECK(disp[0] > 0 && disp[VDP_H - 1] < 0);
-            run_plain(EXT, stereo_margin_px(&p), scales[s], disp, NULL, __LINE__);
+            run_plain(EXT, stereo_margin_px(&p), S, disp, NULL, __LINE__);
             /* neighbouring lines that move in opposite directions */
             for (int l = 0; l < VDP_H; l++) disp[l] = (int16_t)(l & 1 ? 11 : -6);
-            run_plain(EXT, 5, scales[s], disp, NULL, __LINE__);
+            run_plain(EXT, crop, S, disp, NULL, __LINE__);
         }
 }
 
@@ -260,14 +275,42 @@ static void test_widest(void)
     run_plain(400, 8, 4, disp, NULL, __LINE__);
 }
 
-/* Uneven pieces, last lines first: no line may depend on another. */
-static int pieces;
-static void split(void (*fn)(void *ctx, int l0, int l1), void *ctx, int n)
+/* Wider than the VRAM planes allow: the planes come from world buffers, with
+ * empty cells and with parts of the view outside the buffer. */
+static void test_world_planes(void)
 {
-    for (int l1 = n; l1 > 0; l1 -= 37) {
-        fn(ctx, l1 > 37 ? l1 - 37 : 0, l1);
-        pieces++;
+    enum { CW = 64, CH = 24, WIDE = 120 };
+    static uint16_t cells[2][CW * CH];
+    static uint32_t from_vram[VDP_MAX_W * VDP_H];
+    const int n = 320 + 2 * WIDE;
+    int16_t disp[VDP_H];
+    busy_scene(0);
+    for (int p = 0; p < 2; p++)
+        for (int c = 0; c < CW * CH; c++)
+            cells[p][c] = (uint16_t)(rnd(p ? 8 : 3) ? entry(1 + rnd(TILES), rnd(4), rnd(2), rnd(4)) : 0xFFFF);
+    /* sprites beyond the reach of 9-bit positions, both sides */
+    put_sprite(0, -115, 40, 4, 4, entry(1, 1, 1, 0), 1);
+    put_sprite(1, 400, 60, 4, 4, entry(2, 2, 1, 0), 2);
+    /* the view is 70 cells wide and 28 high, so the buffers end inside it */
+    const vdp_world_plane a = { cells[0], 100, 50, CW, CH, 100 * 8 + WIDE - 11, 50 * 8 - 13 };
+    const vdp_world_plane b = { cells[1], 100, 50, CW, CH, 100 * 8 + WIDE + 21, 50 * 8 + 6 };
+
+    vdp_render_opts o = { 0 };
+    o.ext_left = o.ext_right = WIDE;
+    vdp_render(from_vram, VDP_MAX_W, &o);
+    for (int l = 0; l < VDP_H; l++) disp[l] = (int16_t)(l % 29 - 14);
+    worlds[0] = &a; worlds[1] = &b;
+    run_plain(WIDE, 0, 4, (const int16_t[VDP_H]){ 0 }, NULL, __LINE__);
+    run_plain(WIDE, 4, 4, disp, NULL, __LINE__);
+    run_plain(WIDE, 4, 2, disp, split, __LINE__);
+    worlds[0] = worlds[1] = NULL;
+    /* near both edges it was the world buffers (or their end) that showed, not VRAM */
+    int left = 0, right = 0;
+    for (int y = 0; y < VDP_H; y++) {
+        left += low[y * VDP_MAX_W + 20] != from_vram[y * VDP_MAX_W + 20];
+        right += low[y * VDP_MAX_W + n - 20] != from_vram[y * VDP_MAX_W + n - 20];
     }
+    CHECK(left > VDP_H / 2 && right > VDP_H / 2);
 }
 
 static void test_parallel(void)
@@ -275,6 +318,7 @@ static void test_parallel(void)
     int16_t disp[VDP_H];
     busy_scene(1);
     for (int l = 0; l < VDP_H; l++) disp[l] = (int16_t)(l / 10 - 8);
+    pieces = 0;
     run_plain(EXT, 5, 4, disp, split, __LINE__);
     CHECK(pieces == 7);
 }
@@ -367,14 +411,12 @@ static void make_pack(int scale)
 
 static void test_hd_pack(void)
 {
-    static const int scales[] = { 2, 4 };
     static const int ds[] = { 0, 7, -10 };
     static uint32_t ref[VDP_MAX_W * VDP_H], ref_hd[VDP_MAX_W * 4 * VDP_H * 4];
     const int n = 320 + 2 * EXT;
     int16_t disp[VDP_H];
     for (int shadow = 0; shadow < 2; shadow++)
-        for (int s = 0; s < 2; s++) {
-            int S = scales[s];
+        for (int S = 1; S <= 4; S++) {
             busy_scene(shadow);
             make_pack(S);
             size_t hd_bytes = (size_t)pack.pitch * (size_t)(VDP_H * S) * sizeof(uint32_t);
@@ -444,6 +486,9 @@ static void test_refused(void)
     st = good; st.pitch = e.w - 1;                  /* rows would overlap */
     vdp_render(low, VDP_MAX_W, &o);
     CHECK(eyes_untouched(&e));
+    st = good; st.line_disp = NULL;
+    vdp_render(low, VDP_MAX_W, &o);
+    CHECK(eyes_untouched(&e));
     for (int k = 0; k < 2; k++) {                   /* one eye alone */
         st = good; st.fb[k] = NULL;
         vdp_render(low, VDP_MAX_W, &o);
@@ -461,6 +506,7 @@ int main(void)
     test_shifts();
     test_no_margin();
     test_widest();
+    test_world_planes();
     test_parallel();
     test_priority();
     test_display_off();

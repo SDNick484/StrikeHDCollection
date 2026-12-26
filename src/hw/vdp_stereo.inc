@@ -137,7 +137,7 @@ static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal,
                            const uint32_t *pal_h, int bgi, int sh)
 {
     const vdp_stereo *st = o ? o->stereo : NULL;
-    if (!st || !st->fb[0] || !st->fb[1]) return;
+    if (!st || !st->fb[0] || !st->fb[1] || !st->line_disp) return;
     /* skip the frame rather than read or write out of bounds */
     if (st->scale < 1 || st->scale > STEREO_MAX_SCALE || (cur_hd && cur_hd->scale != st->scale)) return;
     if (st->crop < 0 || st->crop >= n - st->crop) return;
