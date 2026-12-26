@@ -19,3 +19,6 @@ third_party/Musashi/
 
 # Built programs
 dist/
+
+# ROM-free test builds (tests/stereo)
+build-*/
