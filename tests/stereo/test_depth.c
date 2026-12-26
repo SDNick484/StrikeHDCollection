@@ -14,7 +14,7 @@ static void test_ground(void)
     CHECK(stereo_range(&p) == 35);                 /* 432*4*20/1000 = 34.56 */
     CHECK(stereo_ground_disp(&p, 223) == 0);       /* bottom line at screen depth */
     CHECK(stereo_ground_disp(&p, 0) == 35);        /* top line farthest */
-    CHECK(stereo_ground_disp(&p, 112) > 0 && stereo_ground_disp(&p, 112) < 35);
+    CHECK(stereo_ground_disp(&p, 112) == 17);      /* 35*111/223 = 17.42 */
     p.converge = 100;
     CHECK(stereo_ground_disp(&p, 0) == 0 && stereo_ground_disp(&p, 223) == -35);
     p.converge = 50;
@@ -51,6 +51,19 @@ static void test_eye_shift(void)
     for (int d = -9; d <= 9; d++)
         CHECK(stereo_eye_shift(d, 1) - stereo_eye_shift(d, 0) == d);
     CHECK(stereo_eye_shift(7, 0) == -3 && stereo_eye_shift(7, 1) == 4);
+    CHECK(stereo_eye_shift(-7, 0) == 3 && stereo_eye_shift(-7, 1) == -4);
+}
+
+static void test_margin(void)
+{
+    stereo_params p = { 432, 4, 20, 0 };           /* largest shift 18 */
+    CHECK(stereo_margin_px(&p) == 6);
+    stereo_params wide = { 768, 4, 30, 0 };        /* largest shift 46 */
+    CHECK(stereo_margin_px(&wide) == 13);
+    /* 400*4*20/1000 = 32 sub-pixels of range, so the right eye's largest
+     * shift is 32 - 16 = 16: exactly 4 game pixels, plus the spare one */
+    stereo_params even = { 400, 4, 20, 0 };
+    CHECK(stereo_margin_px(&even) == 5);
 }
 
 /* Properties that must hold over the whole range of settings. */
@@ -66,6 +79,7 @@ static void test_sweep(void)
         int margin = stereo_margin_px(&p);
         int16_t table[STEREO_LINES];
         stereo_line_table(&p, table);
+        int most = 0;
         for (int l = 0; l < STEREO_LINES; l++) {
             int d = stereo_ground_disp(&p, l);
             CHECK(table[l] == d);
@@ -73,9 +87,16 @@ static void test_sweep(void)
             if (l > 0)
                 CHECK(stereo_ground_disp(&p, l - 1) >= d);
             /* the margin covers every shift */
-            for (int eye = 0; eye < 2; eye++)
-                CHECK(abs(stereo_eye_shift(d, eye)) <= (margin - 1) * p.scale);
+            for (int eye = 0; eye < 2; eye++) {
+                int shift = abs(stereo_eye_shift(d, eye));
+                CHECK(shift <= (margin - 1) * p.scale);
+                if (shift > most)
+                    most = shift;
+            }
         }
+        /* and is no wider than it has to be */
+        if (most > 0)
+            CHECK(most > (margin - 2) * p.scale);
     }
 }
 
@@ -107,6 +128,7 @@ int main(void)
     test_ground();
     test_clamping();
     test_eye_shift();
+    test_margin();
     test_sweep();
     test_total_ext();
     puts("stereo depth: all checks passed");

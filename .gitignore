@@ -21,4 +21,4 @@ third_party/Musashi/
 dist/
 
 # ROM-free test builds (tests/stereo)
-build-*/
+/build-*/
