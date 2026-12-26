@@ -1,0 +1,19 @@
+# Tests of the stereo 3D code that need no ROMs, generated code, or SDL.
+name: stereo-tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tests/stereo -B build-stereo-tests -DCMAKE_BUILD_TYPE=Debug
+      - run: cmake --build build-stereo-tests
+      - run: ctest --test-dir build-stereo-tests --output-on-failure --no-tests=error
