@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Check the heights of the buildings layer (games/strike_world.c,
+strike_ws_heights) on a scripted flight.
+
+usage: stereo_heights_check.py [options] rom inputs.txt
+
+Runs the game headless with DS_ST_HEIGHTS set, which makes it write one file
+for each playfield frame, and checks in every file that:
+  - the base line under each cell equals the game's own table ([$FF0004]),
+    for the cells of the plane window the game has finished drawing (an object
+    the game has not drawn into the plane yet is counted, not compared: this
+    happens in Desert Strike's first playfield frame, for example);
+  - no pixel height is negative, and a wall falls by exactly one for each
+    pixel row, also from one wall cell to the next with the same base line;
+  - the heights equal the rule worked out again here, for objects that are
+    completely on screen;
+  - an object keeps its heights while it is partly off screen (as long as the
+    patterns it is drawn with stay the same: when it first comes into view the
+    game can still be loading them);
+  - the cached heights equal freshly computed ones.
+With --destroy it then plays the same flight again and, when a building stands
+on screen, writes into its object what the game writes when it is destroyed
+(the rubble's block, no height). Its heights must be gone from the next frame.
+Only the Python standard library is needed. Nothing is written outside a
+temporary folder (--keep DIR keeps the dumps).
+"""
+import argparse
+import array
+import collections
+import glob
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+HEAD = struct.Struct("<4s14i")
+OBJ = struct.Struct("<10iI")
+NO_BASE = -32768
+
+Object = collections.namedtuple("Object", "a blk tm dm x0 y0 x1 y1 base_y flags pixels")
+
+
+class Dump:
+    """One frame's file, as heights_dump() in games/strike_world.c writes it."""
+
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            data = f.read()
+        head = HEAD.unpack_from(data)
+        if head[0] != b"SHT3":
+            raise ValueError(f"{path}: not a heights dump")
+        (self.frame, self.desert, self.w, self.h, self.cx0, self.cy0, self.ox, self.oy,
+         self.wy0, self.wx0, self.wy1, self.wx1, nobj, self.stale) = head[1:]
+        at = HEAD.size
+        self.objects = [Object(*OBJ.unpack_from(data, at + i * OBJ.size)) for i in range(nobj)]
+        at += nobj * OBJ.size
+        n = self.w * self.h
+
+        def take(code, count):
+            nonlocal at
+            v = array.array(code)
+            size = v.itemsize * count
+            v.frombytes(data[at:at + size])
+            if sys.byteorder == "big":
+                v.byteswap()
+            at += size
+            return v
+
+        self.cells = take("H", n)         # the plane's cells as drawn (name-table entries), 0xFFFF = none
+        self.tile = take("H", n)          # pattern the object has in the cell
+        self.z = take("h", n)
+        self.base = take("h", n)          # base line the heights were made from, NO_BASE = nothing stands
+        self.owner = take("h", n)         # index into objects, -1 = none
+        self.slope = take("B", n)
+        self.opaque = take("B", n)
+        self.table = take("h", 64 * 64)   # the game's own base lines, 0 = none
+        if at != len(data):
+            raise ValueError(f"{path}: {len(data)} bytes, expected {at}")
+
+
+def rule(y0, base, opaque):
+    """Heights and slopes of one column of an object, top to bottom. y0 is the
+    column's first cell row; base and opaque have an entry for each cell."""
+    ys = [(y0 + j) * 8 for j in range(len(base))]
+    solid = [j for j in range(len(base)) if base[j] != NO_BASE and opaque[j]]
+    if not solid:
+        return [(0, 0)] * len(base)
+    top, front, bl = ys[solid[0]], ys[solid[-1]] + 8, base[solid[0]]
+    height = max(0, bl - top)
+    out = []
+    for y, b in zip(ys, base):
+        contact = max(front, bl if b == NO_BASE else b)
+        if y >= front:
+            out.append((0, 0))
+        elif y < top:
+            out.append((max(0, bl - (y + 4)), 0))
+        elif contact - y <= height:
+            out.append((contact - y, 1))
+        else:
+            out.append((height, 0))
+    return out
+
+
+class Checker:
+    def __init__(self):
+        self.count = collections.Counter()
+        self.errors = collections.Counter()
+        self.shown = collections.Counter()
+        self.cells = {}                   # object state -> {cell: (z, slope)}
+        self.full, self.partial = set(), set()
+        self.maps = collections.defaultdict(set)
+        self.patterns = collections.defaultdict(set)
+
+    def fail(self, kind, text):
+        self.errors[kind] += 1
+        if self.shown[kind] < 5:
+            self.shown[kind] += 1
+            print(f"  {kind}: {text}")
+
+    def frame(self, d):
+        self.count["frames"] += 1
+        if d.stale:
+            self.fail("cache", f"frame {d.frame}: {d.stale} cells differ from fresh heights")
+        self.table(d)
+        self.pixels(d)
+        self.objects(d)
+
+    def table(self, d):
+        bad = collections.defaultdict(list)
+        drawn = set()                     # objects with at least one of their patterns in the plane
+        for j in range(max(0, d.wy0 - d.cy0), min(d.h, d.wy1 - d.cy0)):
+            row = ((d.cy0 + j) & 63) << 6
+            for i in range(max(0, d.wx0 - d.cx0), min(d.w, d.wx1 - d.cx0)):
+                k = j * d.w + i
+                b, n = d.base[k], d.owner[k]
+                if n >= 0 and d.opaque[k] and d.cells[k] & 0x7FF == d.tile[k]:
+                    drawn.add(n)
+                game = d.table[row | ((d.cx0 + i) & 63)]
+                self.count["base lines"] += 1
+                self.count["base lines set"] += game != 0
+                if game != (0 if b == NO_BASE else b):
+                    bad[n].append(f"frame {d.frame} cell {d.cx0 + i},{d.cy0 + j}: used {b}, the game has {game}")
+        for n, texts in bad.items():
+            if n >= 0 and n not in drawn:
+                self.count["base lines of objects not drawn yet"] += len(texts)
+                continue
+            for t in texts:
+                self.fail("base line", t)
+
+    def pixels(self, d):
+        for k in range(d.w * d.h):
+            z, s = d.z[k], d.slope[k]
+            if not z and not s:
+                continue
+            self.count["wall cells" if s else "level cells"] += 1
+            self.count["max height"] = max(self.count["max height"], z)
+            where = f"frame {d.frame} cell {d.cx0 + k % d.w},{d.cy0 + k // d.w}"
+            if d.owner[k] < 0:
+                self.fail("no object", f"{where}: height {z} where nothing stands")
+            if z - 7 * s < 0:
+                self.fail("negative", f"{where}: z {z} slope {s}")
+            below = k + d.w
+            if s and below < d.w * d.h and d.slope[below] and d.owner[below] == d.owner[k]:
+                same = d.base[below] == d.base[k]     # else two walls, one behind the other
+                self.count["wall joints" if same else "wall joints between two walls"] += 1
+                if same and d.z[below] != z - 8:
+                    self.fail("wall", f"{where}: a wall goes from {z} to {d.z[below]} in 8 rows")
+
+    def objects(self, d):
+        cells = [[] for _ in d.objects]
+        for k, n in enumerate(d.owner):
+            if n >= 0:
+                cells[n].append(k)
+        for o, own in zip(d.objects, cells):
+            if not own:
+                continue
+            self.maps[o.a, o.base_y].add(o.tm)
+            self.patterns[o._replace(pixels=0, flags=0)].add(o.pixels)
+            w, h = o.x1 - o.x0, o.y1 - o.y0
+            inside = (o.x0 >= d.cx0 and o.x1 <= d.cx0 + d.w and o.y0 >= d.cy0 and o.y1 <= d.cy0 + d.h)
+            state = o._replace(flags=0)
+            (self.full if inside else self.partial).add(state)
+            known = self.cells.setdefault(state, {})
+            for k in own:
+                at = (d.cx0 + k % d.w - o.x0, d.cy0 + k // d.w - o.y0)
+                have = (d.z[k], d.slope[k])
+                if known.setdefault(at, have) != have:
+                    self.fail("changed", f"frame {d.frame} object {o.a:06X} cell {at}: {known[at]} became {have}")
+                self.count["object cells"] += 1
+                self.count["object cells, partly off screen"] += not inside
+            if inside and len(own) == w * h:      # nothing else is drawn over it: all its data is here
+                self.count["objects worked out again"] += 1
+                for i in range(w):
+                    col = [(o.y0 + j - d.cy0) * d.w + o.x0 + i - d.cx0 for j in range(h)]
+                    want = rule(o.y0, [d.base[k] for k in col], [d.opaque[k] for k in col])
+                    for j, k in enumerate(col):
+                        if want[j] != (d.z[k], d.slope[k]):
+                            self.fail("rule", f"frame {d.frame} object {o.a:06X} cell {(i, j)}: "
+                                              f"{(d.z[k], d.slope[k])}, expected {want[j]}")
+
+    def report(self, min_frames):
+        c = self.count
+        both = self.full & self.partial
+        for name in ("frames", "base lines", "base lines set", "level cells", "wall cells", "wall joints",
+                     "wall joints between two walls", "max height", "base lines of objects not drawn yet",
+                     "object cells", "object cells, partly off screen", "objects worked out again"):
+            print(f"  {name}: {c[name]}")
+        print(f"  object states: {len(self.cells)}, seen both whole and partly off screen: {len(both)}")
+        print(f"  objects whose tile map changed: {sum(len(v) > 1 for v in self.maps.values())}")
+        print(f"  objects whose patterns changed (still loading): {sum(len(v) > 1 for v in self.patterns.values())}")
+        # a run that shows nothing proves nothing
+        if c["frames"] < min_frames:
+            self.fail("coverage", f"{c['frames']} playfield frames, wanted {min_frames}")
+        for name in ("base lines set", "level cells", "wall cells", "objects worked out again"):
+            if not c[name]:
+                self.fail("coverage", f"no {name}")
+        if not both:
+            self.fail("coverage", "no object was seen both whole and partly off screen")
+        if self.errors:
+            print("FAIL: " + ", ".join(f"{k} {n}" for k, n in sorted(self.errors.items())))
+            return 1
+        print("PASS")
+        return 0
+
+
+def rubble(rom, d, o):
+    """The block 16 bytes before the object's own, where the game keeps the
+    rubble of a building that can be destroyed; None if there is none, or if
+    it is not completely in view in frame d."""
+    if o.blk < 16 or o.blk > len(rom):
+        return None
+    tm, y0, x0, y1, x1 = struct.unpack_from(">I4h", rom, o.blk - 16)
+    in_view = x0 >= d.cx0 and x1 <= d.cx0 + d.w and y0 >= d.cy0 and y1 <= d.cy0 + d.h
+    ok = 0 < tm < len(rom) and tm != o.tm and x0 < x1 and y0 < y1
+    return o.blk - 16 if ok and x0 < o.x1 and x1 > o.x0 and y0 < o.y1 and y1 > o.y0 and in_view else None
+
+
+def destroy(a, files, folder):
+    """The --destroy test. files: the dumps of the flight that was just checked."""
+    with open(a.rom, "rb") as f:
+        rom = f.read()
+    seen = collections.Counter()
+    picks = {}
+    for path in files:
+        d = Dump(path)
+        tall = {n for n, z in zip(d.owner, d.z) if n >= 0 and z >= 16}
+        for n in tall:
+            o = d.objects[n]
+            seen[o.a] += 1
+            block = rubble(rom, d, o)
+            if seen[o.a] >= 10 and block:                 # it has been cached for a while
+                picks.setdefault(o.a, (d.frame, o, d.desert, block))
+        if len(picks) >= 4:
+            break
+    for i, pick in enumerate(picks.values()):
+        bad = destroy_one(a, os.path.join(folder, str(i)), *pick)
+        if bad is not None:
+            return bad
+    print("FAIL: destroy: no building with rubble was on screen for long enough")
+    return 1
+
+
+def destroy_one(a, folder, frame, o, desert, new):
+    """0 = its heights are gone, 1 = they are not, None = its rubble did not
+    show (the patterns of the rubble need not be loaded)."""
+    flag, height = (0x02, 0x1C) if desert else (0x20, 0x16)
+    pokes = [(o.a + 8, new >> 16), (o.a + 10, new & 0xFFFF), (o.a + 0x18, o.flags | flag), (o.a + height, 0)]
+    args = [x for at, v in pokes for x in ("--poke", f"{frame}:{at:X}:{v:X}")]
+    before = after = left = stale = 0
+    maps = set()
+    for path in run_game(a, folder, args, frame + 60):
+        d = Dump(path)
+        stale += d.stale
+        for k, n in enumerate(d.owner):
+            if n < 0 or d.objects[n].a != o.a:
+                continue
+            if d.frame < frame:
+                before += d.z[k] > 0
+            elif d.frame > frame + 1:
+                after += 1
+                left += d.z[k] != 0 or d.slope[k] != 0
+                maps.add(d.objects[n].tm)
+    if not after:
+        return None
+    print(f"destroy: object {o.a:06X} at frame {frame}: {before} cells with height before, then {after} cells of rubble, "
+          f"{left} of them with height; tile map {o.tm:06X} became {', '.join(f'{m:06X}' for m in maps)}")
+    if not before or left or stale or o.tm in maps:
+        print("FAIL: destroy")
+        return 1
+    print("PASS")
+    return 0
+
+
+def run_game(a, folder, args=(), frames=None):
+    """Play the flight and return the dumps' paths, in order."""
+    home = os.path.join(folder, "home")
+    dumps = os.path.join(folder, "dumps")
+    conf = os.path.join(home, "DesertStrikeHD", "DesertStrikeHD")
+    os.makedirs(conf)
+    os.makedirs(dumps)
+    with open(os.path.join(conf, "settings.ini"), "w") as f:
+        f.write(f"widescreen = {a.widescreen}\nrewind = 1\n")
+    env = dict(os.environ, XDG_DATA_HOME=home, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+               DS_ST_HEIGHTS=dumps, DS_ST_HEIGHTS_EVERY=str(a.every))
+    cmd = [os.path.join(a.build, "StrikeCollectionHD"), a.rom, "--frames", str(frames or a.frames), "--inputs", a.inputs]
+    cmd += [*a.game_arg, *args]
+    r = subprocess.run(cmd, env=env, timeout=a.timeout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if r.returncode:
+        print(r.stderr.decode(errors="replace")[-2000:])
+        sys.exit(f"the game ended with code {r.returncode}")
+    return sorted(glob.glob(os.path.join(dumps, "heights_*.bin")))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("rom")
+    p.add_argument("inputs")
+    p.add_argument("--build", default="build")
+    p.add_argument("--frames", type=int, default=6000, help="frames to run, menus included")
+    p.add_argument("--every", type=int, default=1, help="check every Nth playfield frame")
+    p.add_argument("--min-frames", type=int, default=100, help="fail with fewer checked frames than this")
+    p.add_argument("--widescreen", type=int, default=0, help="the setting's value: 0 off ... 4 is 32:9")
+    p.add_argument("--game-arg", action="append", default=[], help="one more argument for the game (repeatable)")
+    p.add_argument("--destroy", action="store_true", help="also check that a destroyed building loses its heights")
+    p.add_argument("--timeout", type=int, default=1800)
+    p.add_argument("--keep", help="run in this new folder and leave the dumps there")
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = a.keep or tmp
+        files = run_game(a, os.path.join(folder, "flight"))
+        if not files:
+            print("FAIL: the game wrote no heights")
+            return 1
+        c = Checker()
+        for path in files:
+            c.frame(Dump(path))
+        bad = c.report(a.min_frames)
+        if a.destroy:
+            bad |= destroy(a, files, os.path.join(folder, "destroy"))
+        return bad
+
+
+if __name__ == "__main__":
+    sys.exit(main())

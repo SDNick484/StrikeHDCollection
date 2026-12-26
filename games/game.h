@@ -63,6 +63,10 @@ typedef struct game_module {
      * world-space planes for the current frame; 0 if unavailable. Only
      * called while ws_active(). Extensions beyond ws_max_ext rely on it. */
     int (*ws_world)(vdp_world_plane out[2], int ext_left, int ext_right);
+    /* Stereo 3D: how high every cell of the overlay plane from the last
+     * ws_world() call stands above the ground (see strike_ws_heights; z and
+     * slope hold overlay->w * overlay->h entries); 0 if unavailable. */
+    int (*ws_heights)(const vdp_world_plane *overlay, int16_t *z, uint8_t *slope);
     /* Current player status for the HUD; 0 if not available. */
     int (*hud)(game_hud *out);
     /* Graphics extractor: one step of the map tour (see strike_tour). */

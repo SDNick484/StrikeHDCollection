@@ -14,6 +14,7 @@ static int ds_ws_active(void) { return strike_ws_active(0x1AF2, 0x1AF0, 1); }
 /* Ultrawide painter addresses (see strike_engine.h, docs/07-widescreen.md) */
 static const strike_cfg wcfg = { 0xFF24BA, 0, 0, 0xFF255C, 0xFF1AA8, 0xFF1A50, 1, 0xFF2508, 0x01, 0, 0x34 };
 static int ws_world(vdp_world_plane out[2], int l, int r) { return strike_ws_world(&wcfg, out, l, r); }
+static int ws_heights(const vdp_world_plane *o, int16_t *z, uint8_t *slope) { return strike_ws_heights(&wcfg, o, z, slope); }
 
 /* Player status for the HUD (docs/10-status-hud.md) */
 static const strike_hud_cfg hcfg = { 0xFF251C, 0x32, 0xFF1040, 0xFF10AA, 0xFF10BC, 0xFF10B2, 0xFF10B6, 0, 6, 0x3A, 0x28, 0xFF1AA8 };
@@ -55,6 +56,7 @@ const game_module game_desert = {
     .ws_max_ext = 272,              /* > 56 px: planes painted from map data, 16-bit sprite X */
     .ws_active = ds_ws_active,
     .ws_world = ws_world,
+    .ws_heights = ws_heights,
     .hud = hud,
     .tour = tour,
     .cheats = cheats,

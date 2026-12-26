@@ -9,6 +9,9 @@
  * game has finished drawing, the real VRAM cells are used, so anything the
  * game changed there is kept exactly.
  */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "strike_engine.h"
 #include "hw/genesis.h"
 
@@ -158,8 +161,13 @@ static int vram_mismatch(const vdp_world_plane *o, const uint16_t *buf, uint32_t
     return n >= 64 && bad * 8 > n;
 }
 
+static int overlay_painted;                      /* the last strike_ws_world() call succeeded */
+static const char *dump_dir(void);
+static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const char *dir);
+
 int strike_ws_world(const strike_cfg *c, vdp_world_plane out[2], int extl, int extr)
 {
+    overlay_painted = 0;
     int W = vdp_display_width();
     uint32_t lvl = mptr(c->level_ptr);
     if (!lvl) return 0;
@@ -207,5 +215,279 @@ int strike_ws_world(const strike_cfg *c, vdp_world_plane out[2], int extl, int e
         }
         overlay_vram(o, buf, c->overlay_rec, p);
     }
+    overlay_painted = 1;
+    const char *dir = dump_dir();
+    if (dir) heights_dump(c, &out[c->ground_plane ^ 1], dir);
     return 1;
+}
+
+/* ---------------- heights of the overlay's cells (stereo 3D) ----------------
+ *
+ * Every map object that stands up has a byte map the size of its tile map,
+ * which the game uses to hide sprites behind it: $80 = nothing stands in this
+ * cell, else the world y of the ground line behind it (the back edge of the
+ * footprint), relative to the object's position. With the cells that have
+ * pixels, that gives the shape: walls rise from the contact line at the front,
+ * up to a level roof whose height is that of the back edge.
+ */
+#define NO_BASE (-32768)
+
+/* A map object as strike_ws_world() draws it, plus its depth byte map. */
+typedef struct {
+    uint32_t a, tm, dm;                          /* object, tile map, depth map (0 = none: flat, or destroyed) */
+    int x0, y0, w, h;                            /* world cells */
+    int base, add, stride;                       /* for tm_cell */
+    int base_y;                                  /* world y the depth bytes are relative to */
+} map_obj;
+
+/* The object at `a`, if strike_ws_world() draws any of it inside `o`. */
+static int obj_load(const strike_cfg *c, const vdp_world_plane *o, uint32_t a, map_obj *m)
+{
+    if ((mr8(a + 0x19) & c->obj_mask) != c->obj_mask) return 0;
+    uint32_t blk = mptr(a + 8);
+    m->a = a;
+    m->tm = mptr(blk);
+    if (!m->tm) return 0;
+    m->y0 = ms16(blk + 4); m->x0 = ms16(blk + 6);
+    m->h = ms16(blk + 8) - m->y0; m->w = ms16(blk + 10) - m->x0;
+    if (m->w <= 0 || m->h <= 0) return 0;
+    if (m->x0 >= o->cx0 + o->w || m->x0 + m->w <= o->cx0 || m->y0 >= o->cy0 + o->h || m->y0 + m->h <= o->cy0) return 0;
+    m->base = tm_base(c, m->tm);
+    if (m->base < 0) return 0;
+    m->add = c->obj_add ? (int)mr16(mptr(mptr(a + 0x0C) + 0x1A) + 0x12) : 0;
+    m->stride = (int)mr16(m->tm);
+
+    /* the depth map, chosen as the game's plane drawers do */
+    int f = (int)mr8(a + 0x19);
+    m->dm = 0;
+    if (!c->obj_add) {                           /* Desert $00B89C */
+        uint32_t p = mptr(a + 0x0C);
+        if (!((f & 0x02) && ms16(a + 0x1C) <= 0) && p) m->dm = mptr(p + 0x0C);
+        m->base_y = ms16(mptr(a + 0x10) + 0x10);
+    } else {                                     /* Jungle $04010A, Urban the same */
+        if (!((f & 0x20) && ms16(a + 0x16) <= 0) && (f & 0x01)) m->dm = mptr(mptr(mptr(mptr(a + 0x0C) + 0x1A)) + 0x0C);
+        m->base_y = ms16(mptr(a + 0x0C) + 0x10);
+    }
+    return 1;
+}
+
+/* World y of the ground line behind cell (i, j); NO_BASE = nothing stands there. */
+static int obj_base_line(const map_obj *m, int i, int j)
+{
+    int v = m->dm ? (int)mr8(m->dm + (uint32_t)(j * m->stride + i)) : 0x80;
+    return v == 0x80 ? NO_BASE : m->base_y + (int8_t)v;
+}
+
+static inline int tile_opaque(int tile)
+{
+    uint64_t v[4];
+    memcpy(v, &g_vram[tile * 32], sizeof v);
+    return (v[0] | v[1] | v[2] | v[3]) != 0;
+}
+
+/* Patterns of an object's cells, and which of them have pixels. */
+static void obj_tiles(const strike_cfg *c, const map_obj *m, uint16_t *tile, uint8_t *opaque)
+{
+    for (int k = 0; k < m->w * m->h; k++) {
+        tile[k] = tm_cell(c, m->tm, m->base, m->add, m->stride, k % m->w, k / m->w) & 0x7FF;
+        opaque[k] = (uint8_t)tile_opaque(tile[k]);
+    }
+}
+
+/* Heights of all the object's cells, on screen or not: worked out from the
+ * visible part alone they would change as a building scrolls out of view. */
+static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uint8_t *slope)
+{
+    for (int i = 0; i < m->w; i++) {
+        /* what stands in this column: top edge, contact line at the front,
+         * and the ground line of the topmost cell, which is the back edge */
+        int top = 0, front = 0, back = NO_BASE;
+        for (int j = 0; j < m->h; j++) {
+            int b = obj_base_line(m, i, j), y = (m->y0 + j) * 8;
+            if (b == NO_BASE || !opaque[j * m->w + i]) continue;
+            if (back == NO_BASE) { top = y; back = b; }
+            front = y + 8;
+        }
+        int roof = back - top;
+        for (int j = 0; j < m->h; j++) {
+            int y = (m->y0 + j) * 8, k = j * m->w + i, hh = 0, wall = 0;
+            if (back == NO_BASE || y >= front) hh = 0;       /* flat: a road, a painted shadow, an apron */
+            else if (y < top) hh = back - (y + 4);           /* an aerial above the mapped part, at its middle */
+            else {
+                int b = obj_base_line(m, i, j), contact = b == NO_BASE ? back : b;
+                if (contact < front) contact = front;
+                hh = contact - y;                            /* the wall, at the cell's top row */
+                wall = hh <= roof;
+                if (!wall) hh = roof;
+            }
+            z[k] = (int16_t)(hh > 0 ? hh : 0);
+            slope[k] = (uint8_t)wall;
+        }
+    }
+}
+
+/* The heights of the objects seen lately. An object is found by its address
+ * and its two maps (destroying a building changes the maps); the rest of
+ * map_obj is compared too, because after a state load another object can sit
+ * at the same address with the same maps. The patterns are looked at again on
+ * every use, because the game may still be loading them. When either table is
+ * full everything is dropped and the visible objects are worked out again. */
+#define HC_OBJS 128
+#define HC_CELLS 32768
+static struct { map_obj m; int at; } hc_obj[HC_OBJS];       /* at: first cell in the arrays below */
+static int hc_n, hc_used;
+static uint32_t hc_level;
+static const strike_cfg *hc_cfg;
+static int16_t hc_z[HC_CELLS];
+static uint8_t hc_slope[HC_CELLS], hc_opaque[HC_CELLS];
+static uint16_t hc_tile[HC_CELLS];
+
+static int obj_same(const map_obj *p, const map_obj *q)
+{
+    return p->a == q->a && p->tm == q->tm && p->dm == q->dm && p->x0 == q->x0 && p->y0 == q->y0 && p->w == q->w && p->h == q->h
+        && p->base == q->base && p->add == q->add && p->stride == q->stride && p->base_y == q->base_y;
+}
+
+/* First cell of the object's heights in hc_z and hc_slope; -1 = too big to keep. */
+static int cached_heights(const strike_cfg *c, const map_obj *m)
+{
+    int n = m->w * m->h, e;
+    if (n > HC_CELLS) return -1;
+    for (e = 0; e < hc_n; e++)
+        if (obj_same(&hc_obj[e].m, m)) break;
+    if (e < hc_n) {
+        int at = hc_obj[e].at, k = 0;
+        while (k < n && tile_opaque(hc_tile[at + k]) == hc_opaque[at + k]) k++;
+        if (k == n) return at;
+    } else {
+        if (hc_n == HC_OBJS || hc_used + n > HC_CELLS) hc_n = hc_used = 0;
+        e = hc_n++;
+        hc_obj[e].m = *m;
+        hc_obj[e].at = hc_used;
+        hc_used += n;
+    }
+    int at = hc_obj[e].at;
+    obj_tiles(c, m, hc_tile + at, hc_opaque + at);
+    obj_heights(m, hc_opaque + at, hc_z + at, hc_slope + at);
+    return at;
+}
+
+/* A renderer gets the height of a pixel from its row inside the cell (0..7,
+ * 0 = the top row on screen) as
+ *     height = slope ? z - row : z
+ * That is never negative: a wall cell ends at or above its contact line, so
+ * its z is at least 8. One wall falls by one for each row across cells too:
+ * the next wall cell below starts at z - 8. The height steps only where a
+ * roof meets its wall inside a cell (by at most 7: the whole cell is level),
+ * and where the game has two walls at different distances in one column. */
+int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *o, int16_t *z, uint8_t *slope)
+{
+    uint32_t lvl = mptr(c->level_ptr);
+    if (!overlay_painted || !lvl || !o || !o->cells) return 0;
+    if (lvl != hc_level || c != hc_cfg) { hc_n = hc_used = 0; hc_level = lvl; hc_cfg = c; }
+    memset(z, 0, (size_t)(o->w * o->h) * sizeof *z);
+    memset(slope, 0, (size_t)(o->w * o->h));
+    /* the same walk as in strike_ws_world: a later object covers an earlier one */
+    uint32_t a = mptr(c->obj_head);
+    for (int guard = 0; a && guard < 512; guard++, a = mptr(a)) {
+        map_obj m;
+        if (!obj_load(c, o, a, &m)) continue;
+        int at = cached_heights(c, &m);
+        int i0 = m.x0 > o->cx0 ? m.x0 : o->cx0, i1 = m.x0 + m.w < o->cx0 + o->w ? m.x0 + m.w : o->cx0 + o->w;
+        int j0 = m.y0 > o->cy0 ? m.y0 : o->cy0, j1 = m.y0 + m.h < o->cy0 + o->h ? m.y0 + m.h : o->cy0 + o->h;
+        for (int ty = j0; ty < j1; ty++) {
+            int to = (ty - o->cy0) * o->w + (i0 - o->cx0), from = at + (ty - m.y0) * m.w + (i0 - m.x0);
+            size_t n = (size_t)(i1 - i0);
+            if (at < 0) {
+                memset(z + to, 0, n * sizeof *z);
+                memset(slope + to, 0, n);
+            } else {
+                memcpy(z + to, hc_z + from, n * sizeof *z);
+                memcpy(slope + to, hc_slope + from, n);
+            }
+        }
+    }
+    return 1;
+}
+
+/* Test: DS_ST_HEIGHTS=<existing dir> writes what strike_ws_heights() gives for
+ * every playfield frame (DS_ST_HEIGHTS_EVERY=<n>: every nth) to heights_<frame>.bin,
+ * with what tools/stereo_heights_check.py needs to check it. */
+static int dump_every = 1;
+static const char *dump_dir(void)
+{
+    static int known;
+    static const char *dir;
+    if (!known) {
+        const char *e = getenv("DS_ST_HEIGHTS_EVERY");
+        known = 1;
+        dir = getenv("DS_ST_HEIGHTS");
+        if (e && atoi(e) > 0) dump_every = atoi(e);
+    }
+    return dir;
+}
+
+static void put(FILE *f, int v, int bytes)       /* little-endian */
+{
+    for (int i = 0; i < bytes; i++) fputc((int)((unsigned)v >> (8 * i)) & 0xFF, f);
+}
+
+static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const char *dir)
+{
+    static int16_t z[WMAX_W * WMAX_H], fz[WMAX_W * WMAX_H], base[WMAX_W * WMAX_H], owner[WMAX_W * WMAX_H];
+    static uint16_t tile[WMAX_W * WMAX_H];
+    static uint8_t slope[WMAX_W * WMAX_H], fslope[WMAX_W * WMAX_H], opaque[WMAX_W * WMAX_H];
+    static map_obj obj[512];
+    static int16_t oz[HC_CELLS];
+    static uint8_t oslope[HC_CELLS], oopaque[HC_CELLS];
+    static uint16_t otile[HC_CELLS];
+    static uint32_t pixels[512];                 /* checksum of oopaque, to tell a change of the patterns */
+    int n = o->w * o->h, nobj = 0, stale = 0, r[4];
+    if (g_frame % (unsigned)dump_every || !strike_ws_heights(c, o, z, slope)) return;
+
+    /* the same again without the cache, and the data it was made from */
+    for (int k = 0; k < n; k++) { fz[k] = 0; tile[k] = 0; fslope[k] = opaque[k] = 0; base[k] = NO_BASE; owner[k] = -1; }
+    uint32_t a = mptr(c->obj_head);
+    for (int guard = 0; a && guard < 512; guard++, a = mptr(a)) {
+        map_obj *m = &obj[nobj];
+        if (!obj_load(c, o, a, m) || m->w * m->h > HC_CELLS) continue;
+        obj_tiles(c, m, otile, oopaque);
+        obj_heights(m, oopaque, oz, oslope);
+        pixels[nobj] = 2166136261u;
+        for (int k = 0; k < m->w * m->h; k++) {
+            pixels[nobj] = (pixels[nobj] ^ oopaque[k]) * 16777619u;
+            int i = m->x0 + k % m->w - o->cx0, j = m->y0 + k / m->w - o->cy0, q = j * o->w + i;
+            if (i < 0 || j < 0 || i >= o->w || j >= o->h) continue;
+            fz[q] = oz[k]; tile[q] = otile[k]; fslope[q] = oslope[k]; opaque[q] = oopaque[k];
+            base[q] = (int16_t)obj_base_line(m, k % m->w, k / m->w);
+            owner[q] = (int16_t)nobj;
+        }
+        nobj++;
+    }
+    for (int k = 0; k < n; k++) stale += z[k] != fz[k] || slope[k] != fslope[k];
+
+    char path[600];
+    snprintf(path, sizeof path, "%s/heights_%06llu.bin", dir, (unsigned long long)g_frame);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    valid_rect(c->overlay_rec, r);
+    int head[14] = { (int)g_frame, c->ground_kind == 0, o->w, o->h, o->cx0, o->cy0, o->ox, o->oy, r[0], r[1], r[2], r[3], nobj, stale };
+    fwrite("SHT3", 1, 4, f);
+    for (int i = 0; i < 14; i++) put(f, head[i], 4);
+    for (int i = 0; i < nobj; i++) {
+        const map_obj *m = &obj[i];
+        int v[11] = { (int)m->a, (int)mptr(m->a + 8), (int)m->tm, (int)m->dm, m->x0, m->y0, m->x0 + m->w, m->y0 + m->h,
+                      m->base_y, (int)mr16(m->a + 0x18), (int)pixels[i] };
+        for (int k = 0; k < 11; k++) put(f, v[k], 4);
+    }
+    for (int k = 0; k < n; k++) put(f, o->cells[k], 2);
+    for (int k = 0; k < n; k++) put(f, tile[k], 2);
+    for (int k = 0; k < n; k++) put(f, z[k], 2);
+    for (int k = 0; k < n; k++) put(f, base[k], 2);
+    for (int k = 0; k < n; k++) put(f, owner[k], 2);
+    fwrite(slope, 1, (size_t)n, f);
+    fwrite(opaque, 1, (size_t)n, f);
+    uint32_t t = mptr(0xFF0004);                 /* the game's own 64x64 table of base lines */
+    for (uint32_t k = 0; k < 64 * 64; k++) put(f, ms16(t + k * 2), 2);
+    fclose(f);
 }

@@ -196,6 +196,13 @@ static inline void strike_cheats(const strike_hud_cfg *c, int god, int fuel, int
 
 int strike_ws_world(const strike_cfg *c, vdp_world_plane out[2], int ext_left, int ext_right);
 
+/* Height above the ground, in pixels, of the top-left pixel row of every cell of the overlay
+ * plane painted by the last strike_ws_world() call (same w, h, cx0, cy0 as that plane).
+ * z[] gets the height at the cell's top row; slope[] is 1 where the height falls by one for each
+ * pixel row further down inside the cell (a wall), and 0 where it is level (a roof, or flat).
+ * Cells with nothing standing get 0, 0. Returns 0 when the planes are not available. */
+int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *overlay, int16_t *z, uint8_t *slope);
+
 /*
  * Minimap (games/strike_minimap.c, docs/11-minimap.md): the pause map's list
  * of objectives and categories, and the units each one marks, found the way
