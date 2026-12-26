@@ -40,6 +40,7 @@ static const char *const WINMODE[] = { "Windowed", "Borderless Fullscreen", "Exc
 static const char *const RENDERER[] = { "Automatic", "OpenGL (GPU)", "Software" };
 static const char *const ASPECT[] = { "TV Shape (original)", "Square Pixels", "Stretch to Window" };
 static const char *const WIDE[] = { "Off (4:3)", "16:10", "16:9", "21:9", "32:9", "Match window" };
+static const char *const STEREO[] = { "Off", "Side by Side" };
 static const char *const SCALING[] = { "Sharp", "Integer Only", "Smooth", "Pixelated" };
 static const char *const SCANS[] = { "Off", "Light", "Medium", "Strong" };
 static const char *const CRTS[] = { "Off", "TV (composite)", "TV (S-Video)", "Monitor (RGB)" };
@@ -63,6 +64,10 @@ static item tab_display[] = {
 };
 static item tab_picture[] = {
     { IT_CHOICE, "Widescreen", "Shows more of the battlefield to the sides. Menus and maps stay 4:3.", &g_set.widescreen, WIDE, 6 },
+    { IT_CHOICE, "Stereo 3D", "Shows the battlefield in depth on a 3D display or glasses that take a side by side picture.", &g_set.stereo, STEREO, 2 },
+    { IT_SLIDER, "3D Depth", "How far the top of the battlefield recedes behind the bottom.", &g_set.stereo_depth, 0, 0, 0, 100, 5, "%" },
+    { IT_SLIDER, "3D Convergence", "How far up the picture the ground meets the screen: everything below that comes out toward you.", &g_set.stereo_converge, 0, 0, 0, 100, 5, "%" },
+    { IT_CHOICE, "3D Swap Eyes", "Exchanges the left and right pictures, for a display that shows them the wrong way round.", &g_set.stereo_swap, OFF_ON, 2 },
     { IT_CHOICE, "Pixel Shape", "TV shape matches a 4:3 set of the era. Square pixels is the raw image.", &g_set.aspect, ASPECT, 3 },
     { IT_CHOICE, "Scaling", "Sharp keeps pixels crisp at any size. Integer leaves borders but is exact.", &g_set.scaling, SCALING, 4 },
     { IT_CHOICE, "Scanlines", "Darkens alternate lines like a CRT.", &g_set.scanlines, SCANS, 4 },
