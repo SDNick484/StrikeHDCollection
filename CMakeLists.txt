@@ -38,9 +38,10 @@ endforeach()
 # ---- hardware model: bus, VDP, renderer, Z80, YM2612, PSG ----
 add_library(ds_hw STATIC
     src/hw/genesis.c src/hw/sound.c src/hw/vdp_render.c src/hw/ym2612_ymfm.cpp
+    src/stereo/stereo_depth.c src/stereo/stereo_warp.c
     third_party/z80/z80.c
     third_party/ymfm/src/ymfm_opn.cpp third_party/ymfm/src/ymfm_adpcm.cpp third_party/ymfm/src/ymfm_ssg.cpp)
-target_include_directories(ds_hw PUBLIC src src/hw PRIVATE third_party/z80 third_party/ymfm/src)
+target_include_directories(ds_hw PUBLIC src src/hw src/stereo PRIVATE third_party/z80 third_party/ymfm/src)
 target_compile_options(ds_hw PRIVATE ${DS_FLAGS})
 
 # ---- recompiled games + CPU runtime ----
