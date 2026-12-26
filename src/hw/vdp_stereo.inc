@@ -1,0 +1,149 @@
+/*
+ * Stereo composition. Included at the end of vdp_render.c, so that it can use
+ * that file's layer buffers and sampling helpers while they stay private.
+ *
+ * For each eye, every line of the three layer buffers is moved by its
+ * disparity at sub-pixel scale, and the layers are then combined in the game's
+ * own priority order: disparity never decides which layer wins. The ordinary
+ * frame and the HD frame are neither read nor changed.
+ */
+#include "stereo_warp.h"
+
+/* No HD pack is larger (hdpack.c), and stereo without a pack uses 4. Bounds
+ * the per-line scratch, which lives on the stack of the composing thread. */
+#define STEREO_MAX_SCALE 4
+
+/* Stands in when no pack is active: no tile has art, so all colours are flat. */
+static const vdp_hd stereo_no_pack;
+
+typedef struct {
+    const vdp_stereo *st;
+    const vdp_hd *hd;
+    int n, out_n;                           /* source pixels, output sub-pixels */
+    const uint32_t *pal, *pal_s, *pal_h;    /* normal, shadow, highlight */
+    int bgi, sh;
+} stereo_job;
+
+/* The colour of three layer pixels without art, and their shadow/highlight
+ * level. Mirrors the per-pixel loop of vdp_render, from "uint8_t a = c8(la[i])"
+ * to "row[i] = level < 0 ...": a change there belongs here too. */
+static uint32_t stereo_flat(const stereo_job *J, uint32_t vs, uint32_t va, uint32_t vb, int *lvl)
+{
+    uint8_t s = c8(vs), a = c8(va), b = c8(vb), px = 0;
+    /* S hi, A hi, B hi, S lo, A lo, B lo (c8 is 0 for a transparent pixel) */
+    if (s & 0x80) px = s;
+    else if (a & 0x80) px = a;
+    else if (b & 0x80) px = b;
+    else if (s) px = s;
+    else if (a) px = a;
+    else if (b) px = b;
+    int idx = px ? px & 0x3F : J->bgi, level = 0;
+    if (J->sh) {
+        int shadowed = !((a | b) & 0x80), op = s & 0x3F;
+        if (op == 0x3E || op == 0x3F) {     /* an operator: show what lies beneath it */
+            uint8_t u = a & 0x80 ? a : b & 0x80 ? b : a ? a : b;
+            idx = u ? u & 0x3F : J->bgi;
+            level = (shadowed ? -1 : 0) + (op == 0x3E ? 1 : -1);    /* only the sign counts */
+        } else {
+            /* high-priority sprites, and colour 14 of palette 0, are never shadowed */
+            if (s && px == s && ((s & 0x80) || op == 0x0E)) shadowed = 0;
+            level = shadowed ? -1 : 0;
+        }
+    }
+    *lvl = level;
+    return level < 0 ? J->pal_s[idx] : level > 0 ? J->pal_h[idx] : J->pal[idx];
+}
+
+static void compose_stereo_line(const stereo_job *J, int line, int eye)
+{
+    const vdp_hd *hd = J->hd;
+    const int S = J->st->scale;
+    const uint32_t *src[3] = { fs[line], fa[line], fbuf_b[line] };
+    int32_t map[3][VDP_MAX_W * STEREO_MAX_SCALE];
+    int16_t disp[VDP_MAX_W];
+    uint8_t present[VDP_MAX_W];
+    for (int i = 0; i < J->n; i++) disp[i] = J->st->line_disp[line];
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < J->n; i++) present[i] = src[k][i] != 0;
+        stereo_map_line(disp, present, J->n, S, eye, J->st->crop, J->out_n, map[k]);
+    }
+
+    uint32_t *dst = J->st->fb[eye] + (size_t)line * S * J->st->pitch;
+    int at[3] = { -2, -2, -2 };             /* source pixels L and flat were made for */
+    hd_layer L[6];
+    int from[6] = { 0 };                    /* which layer each candidate is */
+    int nl = 0, any = 0, lvl = 0;
+    uint32_t flat = 0;
+    for (int X = 0; X < J->out_n; X++) {
+        int sx[3], moved = 0;
+        for (int k = 0; k < 3; k++) {
+            int m = map[k][X], i = m < 0 ? -1 : m / S;
+            sx[k] = m < 0 ? 0 : m % S;
+            if (i != at[k]) { at[k] = i; moved = 1; }
+        }
+        if (moved) {
+            uint32_t v[3];
+            any = 0;
+            for (int k = 0; k < 3; k++) {
+                v[k] = at[k] < 0 ? 0 : src[k][at[k]];
+                any |= v[k] & LR_TILED && hd->tile[LR_TILE(v[k])];
+            }
+            flat = stereo_flat(J, v[0], v[1], v[2], &lvl);
+            nl = 0;
+            if (any) {
+                /* as in compose_hd_lines: drop the operator, then line up the
+                 * candidates S hi, A hi, B hi, S lo, A lo, B lo */
+                if (J->sh && LR_PAL(v[0]) == 3 && LR_IDX(v[0]) >= 14) v[0] = 0;
+                for (int pass = 0; pass < 2; pass++)
+                    for (int k = 0; k < 3; k++) {
+                        if (!!(v[k] & LR_PRI) != (pass == 0)) continue;
+                        from[nl] = k;
+                        if (hd_prep(v[k], S, J->pal, &L[nl])) nl++;
+                    }
+            }
+        }
+        for (int y = 0; y < S; y++) {
+            uint32_t c = flat;
+            if (any) {
+                c = J->pal[J->bgi];
+                for (int k = 0; k < nl; k++)
+                    if (hd_get(&L[k], sx[from[k]], y, &c)) break;
+                if (lvl) {                  /* halved, as in compose_hd_lines */
+                    c = 0xFF000000u | ((c >> 1) & 0x7F7F7F);
+                    if (lvl > 0) c += 0x808080;
+                }
+            }
+            dst[(size_t)y * J->st->pitch + X] = c;
+        }
+    }
+}
+
+static void compose_stereo_lines(void *ctx, int l0, int l1)
+{
+    const stereo_job *J = ctx;
+    for (int eye = 0; eye < 2; eye++)
+        for (int line = l0; line < l1; line++) {
+            if (g_vreg[1] & 0x40) { compose_stereo_line(J, line, eye); continue; }
+            /* display disabled: backdrop, never shadowed */
+            for (int y = 0; y < J->st->scale; y++) {
+                uint32_t *d = J->st->fb[eye] + ((size_t)line * J->st->scale + y) * J->st->pitch;
+                for (int X = 0; X < J->out_n; X++) d[X] = J->pal[J->bgi];
+            }
+        }
+}
+
+/* Called at the end of vdp_render, with the layer buffers of this frame. */
+static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal, const uint32_t *pal_s,
+                           const uint32_t *pal_h, int bgi, int sh)
+{
+    const vdp_stereo *st = o ? o->stereo : NULL;
+    if (!st || !st->fb[0] || !st->fb[1]) return;
+    /* skip the frame rather than read or write out of bounds */
+    if (st->scale < 1 || st->scale > STEREO_MAX_SCALE || (cur_hd && cur_hd->scale != st->scale)) return;
+    if (st->crop < 0 || st->crop >= n - st->crop) return;
+    stereo_job job = { st, cur_hd ? cur_hd : &stereo_no_pack, n, (n - 2 * st->crop) * st->scale,
+                       pal, pal_s, pal_h, bgi, sh };
+    if (st->pitch < job.out_n) return;
+    if (o->parallel) o->parallel(compose_stereo_lines, &job, VDP_H);
+    else compose_stereo_lines(&job, 0, VDP_H);
+}
