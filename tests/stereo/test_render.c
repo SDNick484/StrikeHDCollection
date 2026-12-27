@@ -7,6 +7,7 @@
 #include "genesis.h"
 #include "vdp_render.h"
 #include "stereo_depth.h"
+#include "stereo_sprites.h"
 
 /* Not assert(): the checks must run in Release builds too. */
 #define CHECK(c) do { if (!(c)) { \
@@ -691,7 +692,7 @@ static int want_solid(const want_pixel *p, int sx, int sy)
     return art < 0 ? p->v != 0 : art;
 }
 
-/* Over the whole frame: how near plane A comes where each group shows over it. */
+/* Over the whole frame: how near each group is, by itself and where it shows over plane A. */
 static void want_groups(const vdp_stereo *st)
 {
     for (int g = 0; g < 256; g++) want_near[g] = 1 << 20;
@@ -699,13 +700,14 @@ static void want_groups(const vdp_stereo *st)
         want_layers(line, st);
         for (int i = 0; i < HN; i++) {
             const want_pixel *p = &want[0][i], *a = &want[1][i], *b = &want[2][i];
+            int *near = &want_near[st->spr_group[p->sprite]];
+            if (p->there && st->spr_disp[p->sprite] < *near) *near = st->spr_disp[p->sprite];
             for (int sub = 0; sub < st->scale * st->scale && p->there && a->there; sub++) {
                 int x = sub % st->scale, y = sub / st->scale;
                 if (!want_solid(a, x, y)) continue;
                 int b_hides = in_front(b->ent) && want_solid(b, x, y), over;
                 if (operator_px(p->v)) over = in_front(a->ent) || !b_hides;     /* it changes what lies below it */
                 else over = want_solid(p, x, y) && (in_front(p->ent) || (!in_front(a->ent) && !b_hides));
-                int *near = &want_near[st->spr_group[p->sprite]];
                 if (over && a->disp < *near) *near = a->disp;
             }
         }
@@ -1190,7 +1192,7 @@ static void random_groups(vdp_stereo *st)
     for (int g = 0; g < 12; g++) at[g] = rows[rnd(STEREO_ROWS)];
     for (int k = 0; k < 80; k++) {
         spr_group[k] = (uint8_t)rnd(12);
-        spr_disp[k] = spr_group[k] ? at[spr_group[k]] : 77;     /* group 0: not to be used */
+        spr_disp[k] = (int16_t)(spr_group[k] ? at[spr_group[k]] + rnd(3) : 77);     /* group 0: not to be used */
     }
     st->spr_disp = spr_disp; st->spr_group = spr_group;
 }
@@ -1349,6 +1351,85 @@ static void test_sprite_over_building(void)
     e = render_world(&st, 4, NULL);
     check_run(&e, LINE, 1, 16, 8, 0, __LINE__);
     eyes_free(&e);
+}
+
+/* From the tags to the picture: an object that is partly over a building comes nearer as a whole, and
+ * neither its shadow nor another object comes with it. */
+static void test_objects(void)
+{
+    enum { LINE = 104, X = 160, GROUND = 60, BODY = 0xFF2000, ROTOR = 0xFF2100, SHADOW = 0xFF2200, SHADOW_2 = 0xFF2300 };
+    enum { THIS = 0xFF1000, OTHER = 0xFF1100, N = 9 };
+    static const struct { int part, colour, x, y; } drawn[] = {     /* one table entry each */
+        { ROTOR, 1, X, LINE }, { BODY, 2, X - 24, LINE }, { SHADOW, 3, X, LINE + 24 }, { SHADOW_2, 5, X - 24, LINE + 24 },
+    };
+    for (int over = -1; over < 4; over++) {         /* which of them is over the block */
+        vdp_stereo st = sprite_scene();
+        const int own = rows[GROUND - STEREO_ROW_MIN], wall = rows[LINE + 107 - STEREO_ROW_MIN];
+        spr_tag t[N];
+        uint8_t set[N];
+        memset(t, 0, sizeof t);
+        memset(set, 1, sizeof set);
+        set[6] = 0;
+        for (int i = 0; i < 4; i++) {
+            put_sprite(i, drawn[i].x, drawn[i].y, 1, 1, entry(drawn[i].colour, 0, 0, 0), i + 1);
+            t[i] = (spr_tag){ .gx = X, .gy = GROUND, .h = i < 2 ? 40 : 0, .shadow = i >= 2, .obj = THIS, .part = (uint32_t)drawn[i].part };
+        }
+        /* another object beside them; its tag even names the same part */
+        put_sprite(4, X - 48, LINE, 1, 1, entry(6, 0, 0, 0), 5);
+        t[4] = t[1];
+        t[4].obj = OTHER;
+        /* a second hardware sprite of the body, last in the table */
+        put_sprite(5, X - 32, LINE + 48, 1, 1, entry(7, 0, 0, 0), 0);
+        t[5] = t[1];
+        t[7] = t[3];                                /* and of a shadow, not drawn */
+        /* a part that stands farther away than the rest, and one left over from an earlier frame, not drawn */
+        t[0].gy = GROUND - 30;
+        t[8] = t[1];
+        t[8].gy = LINE + 90;
+        if (over >= 0) {
+            int y = drawn[over].y;
+            block(0, drawn[over].x / 8, y / 8, 1, 1, entry(4, 0, 0, 0), LINE + 100 - y);
+        }
+        stereo_sprites(t, set, N, rows, spr_disp, spr_group);
+        eyes e = render_world(&st, 4, NULL);
+        int object = over == 0 || over == 1 ? wall : own;
+        CHECK(wall < own - 4);
+        check_run(&e, LINE, 1, X, 8, object, __LINE__);
+        check_run(&e, LINE, 2, X - 24, 8, object, __LINE__);
+        check_run(&e, LINE + 48, 7, X - 32, 8, object, __LINE__);
+        check_run(&e, LINE + 24, 3, X, 8, over == 2 ? wall : own, __LINE__);
+        check_run(&e, LINE + 24, 5, X - 24, 8, over == 3 ? wall : own, __LINE__);
+        check_run(&e, LINE, 6, X - 48, 8, own, __LINE__);
+        eyes_free(&e);
+        CHECK(!spr_group[6] && spr_group[7] && spr_group[7] == spr_group[3] && spr_group[8] == spr_group[1]);
+    }
+}
+
+/* What the tags give without anything in the way. */
+static void test_object_depths(void)
+{
+    enum { N = 7 };
+    sprite_scene();                                 /* fills rows */
+    spr_tag t[N];
+    static const uint8_t set[N] = { 1, 1, 1, 1, 1, 0, 1 };
+    memset(t, 0, sizeof t);
+    for (int i = 0; i < N; i++) t[i].obj = t[i].part = 0xFF1000u + 16 * (uint32_t)i;
+    t[0].gy = STEREO_ROW_MIN - 500;                 /* beyond both ends of the table */
+    t[1].gy = STEREO_ROW_MAX + 500;
+    t[2].gy = 10; t[2].screen = 1;
+    t[3].gy = 40;                                   /* two parts on different rows: the renderer takes the nearer one */
+    t[4].gy = 90; t[4].obj = t[3].obj;
+    t[5] = t[3];                                    /* not a tag */
+    t[6].gy = 200; t[6].obj = t[3].obj; t[6].shadow = 1;
+    stereo_sprites(t, set, N, rows, spr_disp, spr_group);
+    CHECK(spr_disp[0] == rows[0] && spr_disp[1] == rows[STEREO_ROWS - 1] && rows[0] > rows[STEREO_ROWS - 1]);
+    CHECK(spr_disp[2] == 0 && rows[10 - STEREO_ROW_MIN] != 0);
+    CHECK(rows[90 - STEREO_ROW_MIN] < rows[40 - STEREO_ROW_MIN]);
+    CHECK(spr_group[3] == spr_group[4] && spr_disp[3] == rows[40 - STEREO_ROW_MIN] && spr_disp[4] == rows[90 - STEREO_ROW_MIN]);
+    CHECK(!spr_group[5]);
+    CHECK(spr_group[6] != spr_group[3] && spr_disp[6] == rows[200 - STEREO_ROW_MIN]);
+    for (int i = 0; i < 4; i++)
+        for (int k = 0; k < i; k++) CHECK(spr_group[i] && spr_group[i] != spr_group[k]);
 }
 
 /* The game's order decides between the layers and between two sprites, whatever is nearer. */
@@ -1518,6 +1599,8 @@ int main(void)
     test_everything();
     test_sprite_groups();
     test_sprite_over_building();
+    test_objects();
+    test_object_depths();
     test_sprite_order();
     test_sprite_shadow();
     test_sprite_art();

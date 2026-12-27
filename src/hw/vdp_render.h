@@ -58,8 +58,9 @@ typedef struct {
  * has a disparity for each pixel instead: a pixel on line y with height zz (vdp_world_plane.z, else
  * 0) gets that of row y + zz, clamped to row0 .. row0 + rows - 1, and the Window plane gets 0.
  * With spr_disp and spr_group, every sprite has one disparity, looked up by its entry in the
- * sprite table: spr_disp[entry]. Entries with the same spr_group are parts of one thing: where any
- * of it shows over a nearer pixel of plane A, all of it comes as near as that pixel. Group 0 means
+ * sprite table: spr_disp[entry]. Entries with the same spr_group are parts of one thing with one
+ * disparity: the nearest of those that are drawn, or, where any of it shows over a nearer pixel of
+ * plane A, that pixel's. Group 0 means
  * no depth data: such an entry gets the ground's disparity on its bottom row. The ordinary frame is
  * unchanged. A request that breaks a limit below, or lacks fb or line_disp, is skipped without
  * notice: fb keeps its old contents. crop must cover the largest shift

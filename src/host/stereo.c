@@ -3,7 +3,7 @@
 #include "settings.h"
 #include "stereo.h"
 #include "stereo_depth.h"
-#include "sprtag.h"
+#include "stereo_sprites.h"
 
 #define PLAIN_SCALE 4                       /* sub-pixels per game pixel without an HD pack */
 #define EYE_PITCH   (VDP_MAX_W * 4)         /* the widest picture at the largest scale */
@@ -70,21 +70,13 @@ int stereo_widen(int ext, int max_ext, int pack_scale)
     return total;
 }
 
-/* From the tags of the table in VRAM, which the frame is drawn from: each
- * sprite at the ground below its object, and one group for each part. */
+/* From the tags of the table in VRAM, which the frame is drawn from. */
 static void sprite_depths(void)
 {
     spr_tag t[VDP_SPRITES];
-    int groups = 0;
-    for (int i = 0; i < VDP_SPRITES; i++) {
-        spr_group[i] = 0;
-        if (!sprtag_get(i, &t[i])) continue;
-        int row = SDL_clamp(t[i].gy, STEREO_ROW_MIN, STEREO_ROW_MAX);       /* gy: the object's height is in it */
-        spr_disp[i] = t[i].screen ? 0 : row_disp[row - STEREO_ROW_MIN];
-        for (int k = 0; k < i && !spr_group[i]; k++)
-            if (spr_group[k] && t[k].part == t[i].part) spr_group[i] = spr_group[k];
-        if (!spr_group[i]) spr_group[i] = (uint8_t)++groups;
-    }
+    uint8_t set[VDP_SPRITES];
+    for (int i = 0; i < VDP_SPRITES; i++) set[i] = (uint8_t)sprtag_get(i, &t[i]);
+    stereo_sprites(t, set, VDP_SPRITES, row_disp, spr_disp, spr_group);
 }
 
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)

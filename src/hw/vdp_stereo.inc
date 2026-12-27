@@ -169,10 +169,11 @@ static int stereo_over_a(const stereo_job *J, uint32_t vs, uint32_t va, uint32_t
     return (over & ~(vb & LR_PRI ? stereo_texels(J, vb) : 0)) != 0;
 }
 
-/* The depth of every sprite: that of its table entry, or of the nearest plane
- * A pixel that any part of its group shows over. The game draws the helicopter
- * over buildings taller than it flies, and it must not look sunk into them.
- * This looks at the whole frame, so it runs before the lines are shared out. */
+/* The depth of every sprite: the nearest of the table entries that its group
+ * is drawn from, or of the plane A pixels that any part of it shows over. The
+ * game draws the helicopter over buildings taller than it flies, and it must
+ * not look sunk into them. This looks at the whole frame, so it runs before
+ * the lines are shared out. */
 static void stereo_sprite_depths(stereo_job *J)
 {
     const vdp_stereo *st = J->st;
@@ -181,9 +182,13 @@ static void stereo_sprite_depths(stereo_job *J)
     for (int line = 0; line < VDP_H; line++)
         for (int i = 0; i < J->n; i++) {
             uint32_t vs = fs[line][i], va = fa[line][i];
-            if (!vs || !va) continue;
-            int g = st->spr_group[drawn[fsprite[line][i]].entry], d = stereo_plane_a(st, line, i);
-            if (g && d < near[g] && stereo_over_a(J, vs, va, fbuf_b[line][i])) near[g] = d;
+            if (!vs) continue;
+            int e = drawn[fsprite[line][i]].entry, g = st->spr_group[e];
+            if (!g) continue;
+            if (st->spr_disp[e] < near[g]) near[g] = st->spr_disp[e];
+            if (!va) continue;
+            int d = stereo_plane_a(st, line, i);
+            if (d < near[g] && stereo_over_a(J, vs, va, fbuf_b[line][i])) near[g] = d;
         }
     for (int k = 0; k < VDP_SPRITES; k++) {
         int e = drawn[k].entry, g = st->spr_group[e], d = g ? st->spr_disp[e] : stereo_ground(st, drawn[k].bottom);

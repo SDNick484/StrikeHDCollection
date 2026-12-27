@@ -25,8 +25,9 @@ it belongs.
 With --sprite-depths only the sprites are checked, with a LOG of the same kind. In
 every logged playfield frame that has eye pictures, each sprite in view must have a
 tag. In the eye pictures each part of an object must be, in one piece, at the
-disparity of the ground point in its tag, or nearer where a building is behind it
-(which takes --heights to know). And the shadow of an object in the air must have
+disparity of the ground point in its tag, or nearer where a building is behind any
+part of the object (which takes --heights to know). All parts of an object but its
+shadow must be at the same disparity. And the shadow of an object in the air must have
 moved by as much as the object above it.
 """
 import argparse
@@ -234,6 +235,11 @@ def parts_of(sprites, width):
     return parts
 
 
+def piece_of(tag):
+    """What has one depth: a whole object above the ground, or one part of what it has on the ground."""
+    return tag.obj, tag.part if tag.shadow else None
+
+
 def measure(px, left, right, plain, scale):
     """The share of a part's pixels that both eyes show at each disparity."""
     grow = left.w // plain.w
@@ -272,10 +278,10 @@ def check_sprite_depths(args, lefts, load):
             fail("frame %d: sprites %s have no tag" % (num, lost))
         d = load("%06d" % num) if load else None
         rows = {}
-        moved = collections.defaultdict(dict)
-        for tag, px in parts_of(sprites, width).items():
-            if len(px) < SPRITE_PIXELS:
-                continue
+        moved, whole = collections.defaultdict(dict), collections.defaultdict(list)
+        parts = parts_of(sprites, width)
+        reach = {}                                  # object, or part of its shadow -> the depths it can have
+        for tag, px in parts.items():
             ground = 0 if tag.screen else row_disp(args.range, args.converge, tag.gy)
             near = surely = ground
             for x, line, high in px if d else ():
@@ -285,6 +291,11 @@ def check_sprite_depths(args, lefts, load):
                     building = row_disp(args.range, args.converge, line + rows[line][x])
                     near = min(near, building)
                     surely = min(surely, building) if high else surely
+            reach.setdefault(piece_of(tag), []).append((near, surely, ground))
+        for tag, px in parts.items():
+            if len(px) < SPRITE_PIXELS:
+                continue
+            near, surely, ground = map(min, zip(*reach[piece_of(tag)]))
             score = measure(px, left, right, plain, scale)
             best = max(score.values())
             if best == 0 or list(score.values()).count(best) > 1:
@@ -298,12 +309,16 @@ def check_sprite_depths(args, lefts, load):
             count["raised"] += near != ground
             count["raised, right"] += near != ground and right_one
             count["off their own rows"] += found != row_disp(args.range, args.converge, max(y for _, y, _ in px))
+            whole[piece_of(tag)].append(found)
             if near == ground:
                 moved[tag.obj][tag.part] = tag, found, sum(y for _, y, _ in px) / len(px)
             if args.verbose and not right_one:
                 print("  frame %d part %06X at row %d, height %d%s: moved by %d (%.0f%%), expected %d (%.0f%%), ground %d"
                       % (num, tag.part, tag.gy, tag.h, ", a shadow" if tag.shadow else "", found, best * 100, near,
                          score.get(near, 0) * 100, ground))
+        for found in whole.values():
+            count["whole"] += len(found) > 1
+            count["whole, one depth"] += len(found) > 1 and len(set(found)) == 1
         for parts in moved.values():
             for tag, shift, y in parts.values():
                 for other, body, top in parts.values():
@@ -318,12 +333,15 @@ def check_sprite_depths(args, lefts, load):
              count["off their own rows"], count["undecided"]))
     print("objects in the air and their shadows: %d pairs, %d moved by the same, %d with the object higher in the picture"
           % (count["pairs"], count["pairs, equal"], count["pairs, body higher"]))
+    print("objects of more than one part: %d, %d of them all at one depth" % (count["whole"], count["whole, one depth"]))
     if n < MEASURED or count["pairs"] < MEASURED:
         fail("too few sprites to measure")
     if ok < HIT * n:
         fail("%d of %d parts are not where they belong" % (n - ok, n))
     if count["pairs, equal"] < HIT * count["pairs"] or count["pairs, body higher"] < HIT * count["pairs"]:
         fail("objects and their shadows are not at one depth")
+    if count["whole, one depth"] < HIT * count["whole"]:
+        fail("objects fall apart")
 
 
 def check_bare(name, eye, pic, scale):
