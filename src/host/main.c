@@ -182,11 +182,16 @@ static unsigned sandbox_pad;                /* buttons held during hidden frames
 /* Scale of the HD pack in use, 0 without one. */
 static int active_pack_scale(void) { return g_set.hd_graphics && hdfb_mem ? hdpack_scale() : 0; }
 
+static const game_module *pic_game;         /* the game whose frame fb holds, NULL before its first */
+static int pic_stale;                       /* widescreen or stereo settings changed since that frame */
+static void render_picture(int play, int again);
+
 static void on_vblank(void)
 {
     if (sandbox) return;
     if (att_on) {                            /* launcher background: plain 4:3 */
         static const vdp_render_opts plain = { 0, 0, 0 };
+        pic_game = NULL;
         vdp_render(fb_mem, VDP_MAX_W, &plain);
         fb = fb_mem;
         fb_w = vdp_display_width();
@@ -212,6 +217,17 @@ static void on_vblank(void)
     else if (settle > 0) { settle--; play = 0; }
     if (play) plain = 0;
     if (SDL_getenv("DS_WS_LOG")) { static int was = -1, wf = -1; int st = play * 4 + map_fail * 2 + (game && game->ws_active && game->ws_active()); if (st != was || (g_frame & 7) == 0) SDL_Log("ws play %d mapfail %d active %d settle %d flight %llu frame %llu", play, map_fail, st & 1, settle, (unsigned long long)g_ws_flight_frame, (unsigned long long)g_frame); was = st; (void)wf; }
+    render_picture(play, 0);
+}
+
+/* The current video state into fb, hdfb, and the eye pictures; play = the
+ * playfield is up (ws_planes are filled). again: the frame was shown before,
+ * see redraw_halted. */
+static void render_picture(int play, int again)
+{
+    vdp_world_plane *wp = ws_planes;
+    pic_game = game;
+    pic_stale = 0;
     int active = ropts.ext_left && play;
     hud_ok = play;
     ropts.world[0] = ropts.world[1] = NULL;
@@ -226,8 +242,9 @@ static void on_vblank(void)
         ropts.parallel = pool_run;
         if (!pool.done) pool_start();
     }
-    /* stereo: at every width, so that the margin holds real map */
-    if (active && game->ws_world && (ropts.ext_left > 56 || ropts.stereo)) {
+    /* stereo: at every width, so that the margin holds real map (again: the
+     * game hasn't drawn the columns of a view that just got wider) */
+    if (active && game->ws_world && (ropts.ext_left > 56 || ropts.stereo || again)) {
         ropts.world[0] = &wp[0];
         ropts.world[1] = &wp[1];
         ropts.wide_sprites = 1;
@@ -246,7 +263,7 @@ static void on_vblank(void)
     uint64_t t0 = SDL_GetTicksNS();
     vdp_render(fb_mem, VDP_MAX_W, &ropts);
     render_ns += SDL_GetTicksNS() - t0; render_frames++;
-    if (g_set.hd_dump && game) {
+    if (g_set.hd_dump && game && !again) {
         int fresh = hdpack_dump(dump_dir, n);
         static int total;
         if (fresh) { total += fresh; char m[96]; SDL_snprintf(m, sizeof m, "HD dump: %d new graphics", total); say(m); }
@@ -271,6 +288,17 @@ static void on_vblank(void)
     fb = fb_mem + crop;
     fb_w = n - 2 * crop;
     if (hd_on) hdfb = hdfb_mem + crop * hd.scale;
+}
+
+/* A widescreen or stereo setting changed while the game is halted (the pause
+ * menu): draw the frame again, so that the change shows behind the menu. It
+ * only reads the machine, and does none of the counting on_vblank does. */
+static void redraw_halted(void)
+{
+    if (!pic_stale || !game || pic_game != game) return;
+    pic_stale = 0;
+    if (hud_ok && game->ws_world && !game->ws_world(ws_planes, ropts.ext_left, ropts.ext_right)) return;   /* leave it to the next frame */
+    render_picture(hud_ok, 1);
 }
 
 static void on_frame(void)
@@ -500,6 +528,7 @@ static int load_slot(int slot)
         rw_clear();
         watch_reset = 1;
         load_fresh = 1;                          /* the level it lands in is not a new mission */
+        pic_game = NULL;                         /* the picture is of before: no redraw_halted until the next frame */
         if (diff >= 0) set_difficulty(diff);     /* the save's own difficulty; older saves keep the current one */
         say(slot == RESUME_SLOT ? "Welcome back" : slot ? "State loaded" : "Quick state loaded");
     } else {
@@ -610,7 +639,7 @@ static void apply_ws(void)
 {
     int ext = ws_ext_px[g_set.widescreen];
     if (g_set.widescreen == WS_AUTO && out_h > 0) {
-        double a = (double)out_w / out_h;
+        double a = (double)(stereo_split() ? out_w / 2 : out_w) / out_h;      /* stereo: the shape of one half */
         double fw = g_set.aspect == ASPECT_SQUARE ? a * VDP_H : a * 240.0;   /* 4:3 shape: 320 px = 240 * 4/3 */
         ext = g_set.aspect == ASPECT_STRETCH ? 0 : ((int)((fw - 320) / 2) + 4) / 8 * 8;
         if (ext < 0) ext = 0;
@@ -625,6 +654,9 @@ static void apply_ws(void)
     g_ws_ext = ext;
     g_ws_win = ext < 56 ? ext : 56;
     ropts.ext_left = ropts.ext_right = ext;
+    static int was[4];
+    int now[4] = { ext, stereo_on(), stereo_on() ? g_set.stereo_depth : 0, stereo_on() ? g_set.stereo_converge : 0 };
+    if (memcmp(was, now, sizeof now)) { memcpy(was, now, sizeof now); pic_stale = 1; }
 }
 
 /* Edition presets: picking one sets the per-feature options; changing one
@@ -703,7 +735,7 @@ static void toggle_fullscreen(void)
 /* ---------------- video ---------------- */
 static double fps_game, fps_disp;
 
-static SDL_FRect game_dst;                   /* where the game image was drawn */
+static SDL_FRect game_dst;                   /* where the game image was drawn (stereo: in each half) */
 
 /*
  * Status HUD: armour, fuel, load and lives in the game image's top-left
@@ -1370,11 +1402,70 @@ static int rewind_step(void)                     /* one step back; 0 at the star
     return 1;
 }
 
+/* The game picture at dst, with its scanlines. S = src_tex's scale, eye = it is
+ * a stereo picture; same = src_tex was drawn just before (the other half of
+ * the window). */
+static void draw_picture(SDL_Texture *src_tex, int S, int eye, int same, SDL_FRect dst, double dh)
+{
+    int pixels = eye && !hd_on;              /* at a scale, but not HD art: Integer and Pixelated don't filter it */
+    /* Up to a quarter larger, an eye picture needs no extra step below: filtered
+     * directly it looks as sharp (1080 lines), and it is drawn twice a frame.
+     * From about 1440 lines on it would look soft. */
+    double direct = VDP_H * S * (eye ? 1.25 : 1.0);
+    SDL_FRect src = { 0, 0, (float)(fb_w * S), (float)(VDP_H * S) };
+    if (g_set.scaling == SCALE_SHARP && S > 1 && dh <= direct) {
+        /* HD art already has the detail: just filter it down */
+        SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_LINEAR);
+        SDL_RenderTexture(ren, src_tex, &src, &dst);
+    } else if (g_set.scaling == SCALE_SHARP) {
+        /* nearest-neighbour to an integer multiple, then smooth down to size */
+        int k = (int)(dh / (VDP_H * S) + 0.999);
+        if (k < 1) k = 1;
+        if (k > 6) k = 6;
+        static int up_w, up_h, no_target;
+        int uw = fb_w * S * k, uh = VDP_H * S * k;
+        if (!no_target && (!upscaled || up_w != uw || up_h != uh)) {
+            if (upscaled) SDL_DestroyTexture(upscaled);
+            upscaled = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, uw, uh);
+            if (upscaled) { SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_LINEAR); up_w = uw; up_h = uh; }
+            else no_target = 1;
+        }
+        SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_NEAREST);
+        if (upscaled) {
+            if (!same) {
+                SDL_SetRenderTarget(ren, upscaled);
+                SDL_RenderTexture(ren, src_tex, &src, 0);
+                SDL_SetRenderTarget(ren, 0);
+            }
+            SDL_RenderTexture(ren, upscaled, 0, &dst);
+        } else {
+            SDL_RenderTexture(ren, src_tex, &src, &dst);
+        }
+    } else {
+        SDL_SetTextureScaleMode(src_tex, g_set.scaling == SCALE_SMOOTH || (S > 1 && !pixels) ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+        SDL_RenderTexture(ren, src_tex, &src, &dst);
+    }
+
+    if (g_set.scanlines) {
+        static const float alpha[SCAN_COUNT] = { 0, 0.18f, 0.32f, 0.5f };
+        static SDL_FRect lines[VDP_H];
+        float lh = (float)(dh / VDP_H);
+        for (int i = 0; i < VDP_H; i++) lines[i] = (SDL_FRect){ dst.x, dst.y + i * lh + lh * 0.5f, dst.w, lh * 0.5f };
+        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColorFloat(ren, 0, 0, 0, alpha[g_set.scanlines]);
+        SDL_RenderFillRects(ren, lines, VDP_H);
+    }
+}
+
+/* ow x oh: the window, or one half of it with stereo on (stereo_view_size) */
 static void draw_game(int ow, int oh)
 {
     int S = 1;
-    SDL_Texture *src_tex = tex;
-    if (hd_on && hdtex) {
+    SDL_Texture *src_tex = tex, *eye[2];
+    int eyes = stereo_eye_textures(ren, eye);
+    if (eyes) {
+        S = stereo_scale();                  /* the ordinary frame isn't shown: no need to upload it */
+    } else if (hd_on && hdtex) {
         S = hd.scale;
         src_tex = hdtex;
         SDL_UpdateTexture(hdtex, &(SDL_Rect){ 0, 0, fb_w * S, VDP_H * S }, hdfb, VDP_MAX_W * 4 * 4);
@@ -1399,14 +1490,15 @@ static void draw_game(int ow, int oh)
     }
     SDL_FRect dst = { (float)SDL_floor((ow - dw) / 2), (float)SDL_floor((oh - dh) / 2), (float)dw, (float)dh };
     game_dst = dst;
-    SDL_FRect src = { 0, 0, (float)(fb_w * S), (float)(VDP_H * S) };
 
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
     /* CRT: the native frame through the tube simulation, at the picture's size on screen */
     static SDL_Texture *crt_tex;
-    static int crt_w, crt_h, crt_warned;
-    if (g_set.crt && crt_supported(ren)) {
+    static int crt_w, crt_h, crt_warned, crt_stereo;
+    if (g_set.crt && stereo_split()) {
+        if (!crt_stereo) { crt_stereo = 1; say("The CRT picture is off while Stereo 3D is on"); }
+    } else if (g_set.crt && crt_supported(ren)) {
         if (S > 1) SDL_UpdateTexture(tex, &(SDL_Rect){ 0, 0, fb_w, VDP_H }, fb, VDP_MAX_W * 4);   /* the native frame, not the HD art */
         int tw = (int)dw, th = (int)dh;
         if (!crt_tex || crt_w != tw || crt_h != th) {
@@ -1421,45 +1513,10 @@ static void draw_game(int ow, int oh)
         }
         if (!crt_warned) { crt_warned = 1; say("CRT: the shader couldn't run on this graphics card"); }
     } else if (g_set.crt && !crt_warned) { crt_warned = 1; say("CRT needs the OpenGL renderer: restart the game to switch"); }
-    if (g_set.scaling == SCALE_SHARP && S > 1 && dh <= VDP_H * S) {
-        /* HD art already has the detail: just filter it down */
-        SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_LINEAR);
-        SDL_RenderTexture(ren, src_tex, &src, &dst);
-    } else if (g_set.scaling == SCALE_SHARP) {
-        /* nearest-neighbour to an integer multiple, then smooth down to size */
-        int k = (int)(dh / (VDP_H * S) + 0.999);
-        if (k < 1) k = 1;
-        if (k > 6) k = 6;
-        static int up_w, up_h, no_target;
-        int uw = fb_w * S * k, uh = VDP_H * S * k;
-        if (!no_target && (!upscaled || up_w != uw || up_h != uh)) {
-            if (upscaled) SDL_DestroyTexture(upscaled);
-            upscaled = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, uw, uh);
-            if (upscaled) { SDL_SetTextureScaleMode(upscaled, SDL_SCALEMODE_LINEAR); up_w = uw; up_h = uh; }
-            else no_target = 1;
-        }
-        SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_NEAREST);
-        if (upscaled) {
-            SDL_SetRenderTarget(ren, upscaled);
-            SDL_RenderTexture(ren, src_tex, &src, 0);
-            SDL_SetRenderTarget(ren, 0);
-            SDL_RenderTexture(ren, upscaled, 0, &dst);
-        } else {
-            SDL_RenderTexture(ren, src_tex, &src, &dst);
-        }
-    } else {
-        SDL_SetTextureScaleMode(src_tex, g_set.scaling == SCALE_SMOOTH || S > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-        SDL_RenderTexture(ren, src_tex, &src, &dst);
-    }
-
-    if (g_set.scanlines) {
-        static const float alpha[SCAN_COUNT] = { 0, 0.18f, 0.32f, 0.5f };
-        static SDL_FRect lines[VDP_H];
-        float lh = (float)(dh / VDP_H);
-        for (int i = 0; i < VDP_H; i++) lines[i] = (SDL_FRect){ dst.x, dst.y + i * lh + lh * 0.5f, dst.w, lh * 0.5f };
-        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColorFloat(ren, 0, 0, 0, alpha[g_set.scanlines]);
-        SDL_RenderFillRects(ren, lines, VDP_H);
+    if (!stereo_split()) { draw_picture(src_tex, S, 0, 0, dst, dh); return; }
+    for (int half = 0; half < 2; half++) {
+        draw_picture(eyes ? eye[half] : src_tex, S, eyes, half && !eyes, dst, dh);
+        dst.x += (float)ow;
     }
 }
 
@@ -1529,7 +1586,9 @@ static void present(void)
         out_w = ow; out_h = oh;
         if (g_set.widescreen == WS_AUTO) apply_ws();
     }
+    stereo_view_size(ren, &ow, &oh);
     draw_game(ow, oh);
+    stereo_sheet_begin(ren);                 /* ends in after_present */
     scene_step();
     draw_scene_swap();
     ui_begin(ow, oh);
@@ -2628,6 +2687,14 @@ static void pump_audio(int keep)
     SDL_SetAudioStreamFrequencyRatio(aud, ratio);
 }
 
+/* SDL_PollEvent for every screen, called until it is empty each frame. */
+static bool poll_event(SDL_Event *e)
+{
+    if (!SDL_PollEvent(e)) { stereo_mouse(win, NULL); return false; }
+    stereo_mouse(win, e);
+    return true;
+}
+
 static void handle_event(const SDL_Event *e)
 {
     if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && lab_key(e->key.scancode)) return;
@@ -2818,7 +2885,7 @@ static void draw_band(float y, float h, int a_top, int a_bot)
 static void sel_draw(sel_hit *hits, int *nh)
 {
     int ow, oh;
-    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+    stereo_screen_begin(ren, &ow, &oh);
     SDL_SetRenderDrawColor(ren, 8, 9, 7, 255);
     SDL_RenderClear(ren);
     float t = SDL_GetTicks() / 1000.0f;
@@ -2962,6 +3029,7 @@ static void inject_test_input(void)
 
 static void after_present(void)
 {
+    stereo_sheet_end(ren);
     for (int i = 0; i < nshots; i++) if (shots[i].t == tick) save_screen(shots[i].s);
     SDL_RenderPresent(ren);
     tick++;
@@ -2978,7 +3046,7 @@ static int run_selector(void)
         inject_test_input();
         SDL_Event e;
         int act = 0;
-        while (SDL_PollEvent(&e)) {
+        while (poll_event(&e)) {
             input_event(&e);
             if (menu_is_open()) {                /* Settings opened from the picker */
                 if (e.type == SDL_EVENT_QUIT) running = 0;
@@ -3079,11 +3147,9 @@ static int pick_difficulty(void)
     for (int i = 0; i < 3; i++) if (order[i] == g_set.difficulty) sel = i;
     while (running && result == -2) {
         inject_test_input();
-        int ow, oh;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
         float bx = 640 - 330, by = 190, bw = 660, bh = 110;
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {
+        while (poll_event(&e)) {
             input_event(&e);
             switch (e.type) {
             case SDL_EVENT_QUIT: running = 0; break;
@@ -3124,6 +3190,8 @@ static int pick_difficulty(void)
             default: break;
             }
         }
+        int ow, oh;
+        stereo_screen_begin(ren, &ow, &oh);
         SDL_SetRenderDrawColor(ren, 8, 9, 7, 255);
         SDL_RenderClear(ren);
         ui_begin(ow, oh);
@@ -3182,11 +3250,9 @@ static int continue_prompt(int *slot_out)
     SDL_SetWindowTitle(win, game->title);
     while (running && result == -2) {
         inject_test_input();
-        int ow, oh;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
         float bx = 640 - 170, by = 480, bw = 340, bh = 52;
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {
+        while (poll_event(&e)) {
             input_event(&e);
             switch (e.type) {
             case SDL_EVENT_QUIT: running = 0; break;
@@ -3228,6 +3294,8 @@ static int continue_prompt(int *slot_out)
             default: break;
             }
         }
+        int ow, oh;
+        stereo_screen_begin(ren, &ow, &oh);
         SDL_SetRenderDrawColor(ren, 8, 9, 7, 255);
         SDL_RenderClear(ren);
         ui_begin(ow, oh);
@@ -3299,7 +3367,7 @@ static void amiga_intro(void)
     while (running && t < total && (skip_at < 0 || t < skip_at + 30)) {
         inject_test_input();
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {
+        while (poll_event(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = 0;
             else if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !(e.key.mod & SDL_KMOD_ALT)) ||
                      e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -3307,7 +3375,7 @@ static void amiga_intro(void)
             } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) toggle_fullscreen();
         }
         int ow, oh;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
+        stereo_screen_begin(ren, &ow, &oh);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         float out = skip_at >= 0 ? 1 - (t - skip_at) / 30 : 1;
@@ -3380,7 +3448,7 @@ static int movie_input(int *up, int *down, int *ok, int *back)
 {
     SDL_Event e;
     *up = *down = *ok = *back = 0;
-    while (SDL_PollEvent(&e)) {
+    while (poll_event(&e)) {
         input_event(&e);
         if (e.type == SDL_EVENT_QUIT) { running = 0; *back = 1; }
         else if (e.type == SDL_EVENT_KEY_DOWN) {
@@ -3430,7 +3498,7 @@ static void amiga_movies(void)
             }
         }
         int ow, oh;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
+        stereo_screen_begin(ren, &ow, &oh);
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
         if (playing >= 0) {
@@ -3556,14 +3624,14 @@ static int job_progress(const char *title, const char *line, float frac)
 {
     SDL_Event e;
     int cancel = 0;
-    while (SDL_PollEvent(&e)) {
+    while (poll_event(&e)) {
         if (e.type == SDL_EVENT_QUIT) { running = 0; cancel = 1; }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) cancel = 1;
         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) cancel = 1;
     }
     if (max_ticks) return !cancel;                   /* headless: no drawing */
     int ow, oh;
-    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+    stereo_screen_begin(ren, &ow, &oh);
     SDL_SetRenderDrawColor(ren, 8, 9, 7, 255);
     SDL_RenderClear(ren);
     ui_begin(ow, oh);
@@ -3573,6 +3641,7 @@ static int job_progress(const char *title, const char *line, float frac)
     ui_rect(380, 372, 520, 14, ui_rgba(40, 46, 32, 230));
     ui_rect(380, 372, 520 * SDL_clamp(frac, 0.0f, 1.0f), 14, ui_rgba(118, 150, 64, 255));
     ui_text_center(UI_SMALL, 640, 404, ui_rgba(150, 148, 132, 255), "Esc / B to cancel");
+    stereo_sheet_end(ren);
     SDL_RenderPresent(ren);
     return !cancel;
 }
@@ -3633,6 +3702,7 @@ static void extract_begin(settings_t *saved)
     g_set.hd_dump = 1;
     g_set.hd_graphics = 0;
     g_set.widescreen = WS_32_9;
+    stereo_hold_split(g_set.stereo);             /* the progress screen stays in both halves */
     g_set.stereo = 0;
     g_set.sprite_flicker = 0;
     g_set.status_hud = 0;
@@ -3644,6 +3714,7 @@ static void extract_end(const settings_t *saved)
 {
     extracting = 0;
     g_set = *saved;
+    stereo_hold_split(0);
     apply_settings();
 }
 
@@ -3749,6 +3820,7 @@ static int start_game(int gi)
     }
     SDL_free(rom);
     game = g_games[gi];
+    pic_game = NULL;
     remember_rom(rom_path_of[gi], game);
     SDL_SetWindowTitle(win, game->title);
     mh.game_title = game->title;
@@ -3778,7 +3850,7 @@ static void run_game(void)
     while (running && !switch_requested) {
         SDL_Event e;
         inject_test_input();
-        while (SDL_PollEvent(&e)) handle_event(&e);
+        while (poll_event(&e)) handle_event(&e);
 
         if (menu_is_open()) {
             menu_update();
@@ -3823,6 +3895,7 @@ static void run_game(void)
         }
         if (halted) {
             next = now;
+            redraw_halted();
         } else if (rw) {
             if (max_ticks || now >= next) {       /* one step per display frame at 60 Hz */
                 rewind_step();
@@ -3896,7 +3969,7 @@ int main(int argc, char **argv)
             const char *c = SDL_strchr(argv[i], ':');
             rw_test_n = c ? SDL_strtoll(c + 1, 0, 10) : 60;
         }
-        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; stereo_mark_bare(); }
+        else if (!strcmp(argv[i], "--shot-every") && i + 2 < argc) { shot_every = SDL_atoi(argv[++i]); shot_dir = argv[++i]; }
         else if (!strcmp(argv[i], "--inputs") && i + 1 < argc) script = argv[++i];
         else if ((!strcmp(argv[i], "--key") || !strcmp(argv[i], "--screen-shot")) && i + 1 < argc) {
             timed_t *t = argv[i][2] == 'k' ? &keys[nkeys < 63 ? nkeys++ : 63] : &shots[nshots < 63 ? nshots++ : 63];
@@ -3907,6 +3980,7 @@ int main(int argc, char **argv)
         }
         else if (argv[i][0] != '-') rom_arg = argv[i];
     }
+    if (shot_every && max_ticks) stereo_mark_bare();     /* never in a window someone plays in */
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, APP_TITLE, SDL_GetError(), 0);

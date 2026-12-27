@@ -73,3 +73,104 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
     live_w = par.width_px * par.scale;
     return &req;
 }
+
+/* ---------------- the window ---------------- */
+#define POINTER_NS 1500000000ull                /* the mouse pointer rests this long before it hides */
+static int held;
+static SDL_Texture *sheet;                      /* NULL with a size set: that size failed, don't try it again */
+static int sheet_w, sheet_h, sheet_on;
+
+int stereo_split(void) { return stereo_on() || held; }
+void stereo_hold_split(int on) { held = on; }
+
+void stereo_view_size(SDL_Renderer *ren, int *w, int *h)
+{
+    SDL_GetRenderOutputSize(ren, w, h);
+    if (stereo_split() && *w > 1) *w /= 2;
+}
+
+/* Overlays then go straight to the window: the left half only, said once. */
+static void sheet_failed(SDL_Renderer *ren)
+{
+    SDL_Log("stereo: no overlay texture, overlays show in the left half only (%s)", SDL_GetError());
+    SDL_SetRenderTarget(ren, NULL);             /* a failed switch still leaves the new target set */
+    if (sheet) SDL_DestroyTexture(sheet);
+    sheet = NULL;
+}
+
+void stereo_sheet_begin(SDL_Renderer *ren)
+{
+    if (!stereo_split() || sheet_on) return;
+    int w, h;
+    stereo_view_size(ren, &w, &h);
+    if (sheet_w != w || sheet_h != h) {
+        if (sheet) SDL_DestroyTexture(sheet);
+        sheet = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, w, h);
+        sheet_w = w; sheet_h = h;
+        if (!sheet) { sheet_failed(ren); return; }
+        SDL_SetTextureScaleMode(sheet, SDL_SCALEMODE_NEAREST);
+        /* blending onto a transparent sheet leaves colours already multiplied by
+         * their alpha: plain blending would apply it twice and darken them */
+        SDL_SetTextureBlendMode(sheet, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    }
+    if (!sheet) return;
+    if (!SDL_SetRenderTarget(ren, sheet)) { sheet_failed(ren); return; }
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
+    SDL_RenderClear(ren);
+    sheet_on = 1;
+}
+
+void stereo_sheet_end(SDL_Renderer *ren)
+{
+    if (!sheet_on) return;
+    sheet_on = 0;
+    SDL_SetRenderTarget(ren, NULL);
+    for (int half = 0; half < 2; half++) {
+        SDL_FRect dst = { (float)(half * sheet_w), 0, (float)sheet_w, (float)sheet_h };
+        SDL_RenderTexture(ren, sheet, NULL, &dst);
+    }
+}
+
+void stereo_screen_begin(SDL_Renderer *ren, int *w, int *h)
+{
+    stereo_view_size(ren, w, h);
+    if (!stereo_split()) return;
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    stereo_sheet_begin(ren);
+}
+
+int stereo_eye_textures(SDL_Renderer *ren, SDL_Texture *out[2])
+{
+    static SDL_Texture *eye_tex[2];             /* left and right half, at the largest size */
+    if (!stereo_live()) return 0;
+    for (int half = 0; half < 2; half++) {
+        if (!eye_tex[half]) eye_tex[half] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, EYE_PITCH, VDP_H * 4);
+        if (!eye_tex[half]) return 0;
+        SDL_UpdateTexture(eye_tex[half], &(SDL_Rect){ 0, 0, live_w, VDP_H * live_scale }, stereo_eye(half), EYE_PITCH * 4);
+        out[half] = eye_tex[half];
+    }
+    return 1;
+}
+
+void stereo_mouse(SDL_Window *win, SDL_Event *e)
+{
+    static int hidden;                          /* by us */
+    static uint64_t moved;
+    if (!stereo_split()) {
+        if (hidden) { SDL_ShowCursor(); hidden = 0; }
+        moved = 0;
+        return;
+    }
+    float *x = !e ? NULL : e->type == SDL_EVENT_MOUSE_MOTION ? &e->motion.x
+             : e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP ? &e->button.x : NULL;
+    if (x || !moved) {
+        moved = SDL_GetTicksNS();
+        if (hidden) { SDL_ShowCursor(); hidden = 0; }
+    } else if (!hidden && SDL_GetTicksNS() - moved > POINTER_NS) {
+        SDL_HideCursor();
+        hidden = 1;
+    }
+    int w = 0;
+    if (x && SDL_GetWindowSize(win, &w, NULL) && *x >= w / 2) *x -= (float)(w / 2);
+}

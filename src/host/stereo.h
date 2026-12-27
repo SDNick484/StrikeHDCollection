@@ -1,11 +1,13 @@
 /*
  * The host's stereo 3D state: the disparity table and picture margin made
- * from the settings, and the two eye pictures the renderer composes
- * (vdp_stereo in hw/vdp_render.h). The depth model is stereo/stereo_depth.h.
+ * from the settings, the two eye pictures the renderer composes (vdp_stereo
+ * in hw/vdp_render.h), and the window as two halves, one for each eye. The
+ * depth model is stereo/stereo_depth.h.
  */
 #ifndef DS_STEREO_H
 #define DS_STEREO_H
 #include <stdint.h>
+#include <SDL3/SDL.h>
 #include "hw/vdp_render.h"
 
 int  stereo_on(void);                    /* the setting is on */
@@ -33,5 +35,33 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale);
  * for it. */
 #define STEREO_BARE 0xFFFF01FEu
 void stereo_mark_bare(void);
+
+/* ---- the window ----
+ * Side by side: the left half of the window is one eye's view, the right half
+ * the other's, each half the width (a spare column at the far right stays
+ * black). Every screen is laid out for one half and shown in both, so these
+ * stand in for the output size and for drawing to the window. With stereo off
+ * they change nothing. */
+int  stereo_split(void);                 /* the window is two halves */
+void stereo_hold_split(int on);          /* keep the halves while the setting is off for a while (graphics extraction) */
+void stereo_view_size(SDL_Renderer *ren, int *w, int *h);     /* the size to lay out for: one half, or the window */
+
+/* Up to stereo_sheet_end, drawing goes to a transparent sheet the size of one
+ * half; the end lays it over both halves at the same place (screen depth). So
+ * the host's drawing code, which also steps animations, runs once a frame. */
+void stereo_sheet_begin(SDL_Renderer *ren);
+void stereo_sheet_end(SDL_Renderer *ren);
+/* The same for a screen without a game picture: size, black window, sheet. */
+void stereo_screen_begin(SDL_Renderer *ren, int *w, int *h);
+
+/* The eye pictures as textures, for the left and the right half (after the
+ * swap setting); the picture is the top left stereo_eye_w() x VDP_H *
+ * stereo_scale(). 0 when there are none: show the ordinary picture. */
+int  stereo_eye_textures(SDL_Renderer *ren, SDL_Texture *out[2]);
+
+/* For every event, and with NULL when there are no more (each frame): a mouse
+ * event in the right half becomes one in the left half, and the pointer, which
+ * only one eye sees, hides while it rests. With stereo off, neither. */
+void stereo_mouse(SDL_Window *win, SDL_Event *e);
 
 #endif
