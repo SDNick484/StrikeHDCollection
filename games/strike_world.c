@@ -271,7 +271,7 @@ static int obj_load(const strike_cfg *c, const vdp_world_plane *o, uint32_t a, m
     return 1;
 }
 
-/* World y of the ground line behind cell (i, j); NO_BASE = nothing stands there. */
+/* World y of the ground line behind cell (i, j) as the game has it; NO_BASE = nothing stands there. */
 static int obj_base_line(const map_obj *m, int i, int j)
 {
     int v = m->dm ? (int)mr8(m->dm + (uint32_t)(j * m->stride + i)) : 0x80;
@@ -294,6 +294,14 @@ static void obj_tiles(const strike_cfg *c, const map_obj *m, uint16_t *tile, uin
     }
 }
 
+/* Undo a depth byte that wrapped. The offset of a tall building's back edge
+ * can be below -128, and a few of Urban Strike's maps hold it as a positive
+ * byte, 256 too large. No real column is that high (the tallest is 228). */
+static int unwrap(int b, int top)
+{
+    return b != NO_BASE && b - top >= 256 ? b - 256 : b;
+}
+
 /* Heights of all the object's cells, on screen or not: worked out from the
  * visible part alone they would change as a building scrolls out of view. */
 static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uint8_t *slope)
@@ -305,22 +313,25 @@ static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uin
         for (int j = 0; j < m->h; j++) {
             int b = obj_base_line(m, i, j), y = (m->y0 + j) * 8;
             if (b == NO_BASE || !opaque[j * m->w + i]) continue;
-            if (back == NO_BASE) { top = y; back = b; }
+            if (back == NO_BASE) { top = y; back = unwrap(b, y); }
             front = y + 8;
         }
         int roof = back - top;
         for (int j = 0; j < m->h; j++) {
             int y = (m->y0 + j) * 8, k = j * m->w + i, hh = 0, wall = 0;
-            if (back == NO_BASE || y >= front) hh = 0;       /* flat: a road, a painted shadow, an apron */
-            else if (y < top) hh = back - (y + 4);           /* an aerial above the mapped part, at its middle */
-            else {
-                int b = obj_base_line(m, i, j), contact = b == NO_BASE ? back : b;
+            if (!opaque[k] || back == NO_BASE || y >= front) hh = 0;   /* empty, or flat: a road, a painted shadow, an apron */
+            else if (y < top) {                              /* an aerial above the mapped part: upright on the back edge */
+                hh = back - y;
+                wall = hh >= 8;
+                if (!wall) hh -= 4;                          /* would end below the ground: level, at its middle */
+            } else {
+                int b = unwrap(obj_base_line(m, i, j), top), contact = b == NO_BASE ? back : b;
                 if (contact < front) contact = front;
                 hh = contact - y;                            /* the wall, at the cell's top row */
                 wall = hh <= roof;
                 if (!wall) hh = roof;
             }
-            z[k] = (int16_t)(hh > 0 ? hh : 0);
+            z[k] = (int16_t)(hh < 0 ? 0 : hh > 32767 ? 32767 : hh);
             slope[k] = (uint8_t)wall;
         }
     }
@@ -348,11 +359,18 @@ static int obj_same(const map_obj *p, const map_obj *q)
         && p->base == q->base && p->add == q->add && p->stride == q->stride && p->base_y == q->base_y;
 }
 
+/* More cells than the tables hold: not a building, but a block pointer to
+ * something else. w * h itself could overflow. */
+static int obj_too_big(const map_obj *m)
+{
+    return m->w > HC_CELLS / m->h;
+}
+
 /* First cell of the object's heights in hc_z and hc_slope; -1 = too big to keep. */
 static int cached_heights(const strike_cfg *c, const map_obj *m)
 {
+    if (obj_too_big(m)) return -1;
     int n = m->w * m->h, e;
-    if (n > HC_CELLS) return -1;
     for (e = 0; e < hc_n; e++)
         if (obj_same(&hc_obj[e].m, m)) break;
     if (e < hc_n) {
@@ -375,11 +393,12 @@ static int cached_heights(const strike_cfg *c, const map_obj *m)
 /* A renderer gets the height of a pixel from its row inside the cell (0..7,
  * 0 = the top row on screen) as
  *     height = slope ? z - row : z
- * That is never negative: a wall cell ends at or above its contact line, so
+ * That is never negative: a sloped cell ends at or above its ground line, so
  * its z is at least 8. One wall falls by one for each row across cells too:
- * the next wall cell below starts at z - 8. The height steps only where a
- * roof meets its wall inside a cell (by at most 7: the whole cell is level),
- * and where the game has two walls at different distances in one column. */
+ * the next wall cell below starts at z - 8, and so does the building's top
+ * cell below an aerial. The height steps only where a roof meets its wall
+ * inside a cell (by at most 7: the whole cell is level), and where the game
+ * has two walls at different distances in one column. */
 int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *o, int16_t *z, uint8_t *slope)
 {
     uint32_t lvl = mptr(c->level_ptr);
@@ -450,7 +469,7 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     uint32_t a = mptr(c->obj_head);
     for (int guard = 0; a && guard < 512; guard++, a = mptr(a)) {
         map_obj *m = &obj[nobj];
-        if (!obj_load(c, o, a, m) || m->w * m->h > HC_CELLS) continue;
+        if (!obj_load(c, o, a, m) || obj_too_big(m)) continue;
         obj_tiles(c, m, otile, oopaque);
         obj_heights(m, oopaque, oz, oslope);
         pixels[nobj] = 2166136261u;

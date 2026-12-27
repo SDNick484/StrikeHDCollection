@@ -9,9 +9,13 @@ for each playfield frame, and checks in every file that:
   - the base line under each cell equals the game's own table ([$FF0004]),
     for the cells of the plane window the game has finished drawing (an object
     the game has not drawn into the plane yet is counted, not compared: this
-    happens in Desert Strike's first playfield frame, for example);
-  - no pixel height is negative, and a wall falls by exactly one for each
-    pixel row, also from one wall cell to the next with the same base line;
+    happens in Desert Strike's first playfield frame, for example. It has to
+    stay a small share, and to end within a second);
+  - only cells with pixels have a height, never a negative one, and never one
+    of MAX_HEIGHT or more;
+  - a wall falls by exactly one for each pixel row, also from one wall cell to
+    the next with the same base line, and an aerial meets the top cell of its
+    building in the same way;
   - the heights equal the rule worked out again here, for objects that are
     completely on screen;
   - an object keeps its heights while it is partly off screen (as long as the
@@ -37,6 +41,9 @@ import tempfile
 HEAD = struct.Struct("<4s14i")
 OBJ = struct.Struct("<10iI")
 NO_BASE = -32768
+MAX_HEIGHT = 256          # a height this large is a depth byte that wrapped
+NOT_DRAWN_SHARE = 0.02    # of the base lines set, for a whole run
+NOT_DRAWN_FRAMES = 60     # for one object, without a break
 
 Object = collections.namedtuple("Object", "a blk tm dm x0 y0 x1 y1 base_y flags pixels")
 
@@ -86,15 +93,17 @@ def rule(y0, base, opaque):
     solid = [j for j in range(len(base)) if base[j] != NO_BASE and opaque[j]]
     if not solid:
         return [(0, 0)] * len(base)
-    top, front, bl = ys[solid[0]], ys[solid[-1]] + 8, base[solid[0]]
+    top, front = ys[solid[0]], ys[solid[-1]] + 8
+    unwrapped = [b - 256 if b != NO_BASE and b - top >= 256 else b for b in base]
+    bl = unwrapped[solid[0]]
     height = max(0, bl - top)
     out = []
-    for y, b in zip(ys, base):
+    for y, b, pixels in zip(ys, unwrapped, opaque):
         contact = max(front, bl if b == NO_BASE else b)
-        if y >= front:
+        if y >= front or not pixels:
             out.append((0, 0))
         elif y < top:
-            out.append((max(0, bl - (y + 4)), 0))
+            out.append((bl - y, 1) if bl - y >= 8 else (max(0, bl - (y + 4)), 0))
         elif contact - y <= height:
             out.append((contact - y, 1))
         else:
@@ -111,6 +120,7 @@ class Checker:
         self.full, self.partial = set(), set()
         self.maps = collections.defaultdict(set)
         self.patterns = collections.defaultdict(set)
+        self.waiting = {}                 # object not drawn yet -> frame since when
 
     def fail(self, kind, text):
         self.errors[kind] += 1
@@ -124,10 +134,12 @@ class Checker:
             self.fail("cache", f"frame {d.frame}: {d.stale} cells differ from fresh heights")
         self.table(d)
         self.pixels(d)
+        self.aerials(d)
         self.objects(d)
 
     def table(self, d):
         bad = collections.defaultdict(list)
+        other = set()                     # objects for which the game has a different line, not none
         drawn = set()                     # objects with at least one of their patterns in the plane
         for j in range(max(0, d.wy0 - d.cy0), min(d.h, d.wy1 - d.cy0)):
             row = ((d.cy0 + j) & 63) << 6
@@ -140,10 +152,17 @@ class Checker:
                 self.count["base lines"] += 1
                 self.count["base lines set"] += game != 0
                 if game != (0 if b == NO_BASE else b):
+                    if game:
+                        other.add(n)
                     bad[n].append(f"frame {d.frame} cell {d.cx0 + i},{d.cy0 + j}: used {b}, the game has {game}")
+        since, self.waiting = self.waiting, {}
         for n, texts in bad.items():
-            if n >= 0 and n not in drawn:
+            if n >= 0 and n not in drawn and n not in other:
                 self.count["base lines of objects not drawn yet"] += len(texts)
+                a = d.objects[n].a
+                self.waiting[a] = since.get(a, d.frame)
+                if d.frame - self.waiting[a] > NOT_DRAWN_FRAMES:
+                    self.fail("not drawn", f"frame {d.frame}: object {a:06X} is still not drawn since frame {self.waiting[a]}")
                 continue
             for t in texts:
                 self.fail("base line", t)
@@ -154,10 +173,15 @@ class Checker:
             if not z and not s:
                 continue
             self.count["wall cells" if s else "level cells"] += 1
-            self.count["max height"] = max(self.count["max height"], z)
             where = f"frame {d.frame} cell {d.cx0 + k % d.w},{d.cy0 + k // d.w}"
             if d.owner[k] < 0:
                 self.fail("no object", f"{where}: height {z} where nothing stands")
+            if not d.opaque[k]:
+                self.fail("no pixels", f"{where}: height {z} in an empty cell")
+            else:
+                self.count["max height, with pixels"] = max(self.count["max height, with pixels"], z)
+                if z >= MAX_HEIGHT:
+                    self.fail("too high", f"{where}: height {z}")
             if z - 7 * s < 0:
                 self.fail("negative", f"{where}: z {z} slope {s}")
             below = k + d.w
@@ -166,6 +190,27 @@ class Checker:
                 self.count["wall joints" if same else "wall joints between two walls"] += 1
                 if same and d.z[below] != z - 8:
                     self.fail("wall", f"{where}: a wall goes from {z} to {d.z[below]} in 8 rows")
+
+    def aerials(self, d):
+        """The cells with pixels above the topmost standing cell of a column."""
+        for i in range(d.w):
+            for j in range(d.h - 1):
+                k = j * d.w + i
+                n, below = d.owner[k], k + d.w
+                if n < 0 or not d.opaque[k] or d.base[k] != NO_BASE:
+                    continue
+                y0 = d.objects[n].y0 - d.cy0
+                above = range(y0 * d.w + i, k, d.w) if y0 >= 0 else None
+                if above is None or any(d.owner[q] != n or (d.opaque[q] and d.base[q] != NO_BASE) for q in above):
+                    continue              # its top is not in view, or this is a hole in a wall
+                if d.owner[below] != n or not d.opaque[below] or d.base[below] == NO_BASE:
+                    continue              # another aerial cell below is a wall joint
+                if not d.z[k] and not d.z[below]:
+                    continue
+                self.count["aerial joints"] += 1
+                if (d.slope[k] and d.z[below] != d.z[k] - 8) or (not d.slope[k] and d.z[k] >= 8):
+                    self.fail("aerial", f"frame {d.frame} cell {d.cx0 + i},{d.cy0 + j}: {d.z[k]} (slope {d.slope[k]}) "
+                                        f"above {d.z[below]}")
 
     def objects(self, d):
         cells = [[] for _ in d.objects]
@@ -203,7 +248,7 @@ class Checker:
         c = self.count
         both = self.full & self.partial
         for name in ("frames", "base lines", "base lines set", "level cells", "wall cells", "wall joints",
-                     "wall joints between two walls", "max height", "base lines of objects not drawn yet",
+                     "wall joints between two walls", "aerial joints", "max height, with pixels", "base lines of objects not drawn yet",
                      "object cells", "object cells, partly off screen", "objects worked out again"):
             print(f"  {name}: {c[name]}")
         print(f"  object states: {len(self.cells)}, seen both whole and partly off screen: {len(both)}")
@@ -215,6 +260,9 @@ class Checker:
         for name in ("base lines set", "level cells", "wall cells", "objects worked out again"):
             if not c[name]:
                 self.fail("coverage", f"no {name}")
+        if c["base lines of objects not drawn yet"] > NOT_DRAWN_SHARE * c["base lines set"]:
+            self.fail("not drawn", f"{c['base lines of objects not drawn yet']} base lines left out, "
+                                   f"of {c['base lines set']} set")
         if not both:
             self.fail("coverage", "no object was seen both whole and partly off screen")
         if self.errors:
