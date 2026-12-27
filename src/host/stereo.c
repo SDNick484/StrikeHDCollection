@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "stereo.h"
 #include "stereo_depth.h"
+#include "sprtag.h"
 
 #define PLAIN_SCALE 4                       /* sub-pixels per game pixel without an HD pack */
 #define EYE_PITCH   (VDP_MAX_W * 4)         /* the widest picture at the largest scale */
@@ -10,6 +11,8 @@
 /* From the settings (stereo_widen), for the frames to come */
 static stereo_params par;
 static int16_t line_disp[STEREO_LINES], row_disp[STEREO_ROWS];
+static int16_t spr_disp[VDP_SPRITES];       /* of this frame's sprite table */
+static uint8_t spr_group[VDP_SPRITES];
 static int crop, ready;
 static uint32_t bare;                       /* 0 except in tests */
 
@@ -34,8 +37,17 @@ static int alloc_eyes(void)
     return eye_fb[0] && eye_fb[1];
 }
 
+/* The game's sprites are only tagged while someone looks at the tags. Those
+ * from before a pause in that are of another moment. */
+static void tag_sprites(int on)
+{
+    if (on && !g_sprtag_on) sprtag_reset();
+    g_sprtag_on = on;
+}
+
 int stereo_widen(int ext, int max_ext, int pack_scale)
 {
+    tag_sprites(stereo_on());
     crop = ready = 0;
     if (!stereo_on() || !alloc_eyes()) return ext;
     par.width_px = 320 + 2 * ext;
@@ -58,6 +70,23 @@ int stereo_widen(int ext, int max_ext, int pack_scale)
     return total;
 }
 
+/* From the tags of the table in VRAM, which the frame is drawn from: each
+ * sprite at the ground below its object, and one group for each part. */
+static void sprite_depths(void)
+{
+    spr_tag t[VDP_SPRITES];
+    int groups = 0;
+    for (int i = 0; i < VDP_SPRITES; i++) {
+        spr_group[i] = 0;
+        if (!sprtag_get(i, &t[i])) continue;
+        int row = SDL_clamp(t[i].gy, STEREO_ROW_MIN, STEREO_ROW_MAX);       /* gy: the object's height is in it */
+        spr_disp[i] = t[i].screen ? 0 : row_disp[row - STEREO_ROW_MIN];
+        for (int k = 0; k < i && !spr_group[i]; k++)
+            if (spr_group[k] && t[k].part == t[i].part) spr_group[i] = spr_group[k];
+        if (!spr_group[i]) spr_group[i] = (uint8_t)++groups;
+    }
+}
+
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
 {
     static vdp_stereo req;
@@ -67,8 +96,10 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
      * buffers would keep an old picture: ask only for what it will do */
     if (par.scale != (pack_scale ? pack_scale : PLAIN_SCALE)) return NULL;
     if (n > VDP_MAX_W || n - 2 * crop != par.width_px) return NULL;
+    sprite_depths();
     req = (vdp_stereo){ .scale = par.scale, .crop = crop, .line_disp = line_disp,
                         .row_disp = row_disp, .row0 = STEREO_ROW_MIN, .rows = STEREO_ROWS,
+                        .spr_disp = spr_disp, .spr_group = spr_group,
                         .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH, .bare = bare };
     live = 1;
     live_scale = par.scale;

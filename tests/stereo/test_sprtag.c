@@ -203,6 +203,47 @@ static void test_off(void)
     CHECK(!has(0));
 }
 
+/* The tags kept beside a state come back with it, those that wait for the copy too. */
+static void test_keep(void)
+{
+    static uint8_t kept[16384], none[16384];
+    CHECK(sprtag_size() > 0 && sprtag_size() <= sizeof kept);
+    setup();
+    entry(ram, BUFFER, 1);
+    entry(g_vram, TABLE, 0);
+    entry(g_vram, TABLE, 1);
+    spr_tag_direct(1, 1, OBJ, PART);
+    spr_tag_buffered(OBJ, PART, BUFFER + 2 * 8);
+    CHECK(has(0) && !has(1));
+    sprtag_save(kept);
+    CHECK(has(0) && !has(1));                      /* keeping changes nothing */
+    sprtag_reset();
+    sprtag_save(none);
+    CHECK(!has(0));
+    sprtag_load(kept);
+    CHECK(has(0) && !has(1));
+    spr_tag_commit();
+    CHECK(!has(0) && has(1));
+    sprtag_load(none);                             /* replaces, does not add */
+    CHECK(!has(0) && !has(1));
+    spr_tag_commit();
+    CHECK(!has(0) && !has(1));
+
+    /* a state from while tagging was off has none, not those from before */
+    sprtag_load(kept);
+    g_sprtag_on = 0;
+    sprtag_save(none);
+    g_sprtag_on = 1;
+    sprtag_load(none);
+    CHECK(!has(0));
+    /* and loading ends the gap: the tags are not thrown away as if from before it */
+    g_sprtag_on = 0;
+    CHECK(!has(0));
+    g_sprtag_on = 1;
+    sprtag_load(kept);
+    CHECK(has(0));
+}
+
 static void test_io_address(void)
 {
     spr_tag t;
@@ -221,6 +262,7 @@ int main(void)
     test_pending();
     test_reset();
     test_off();
+    test_keep();
     test_io_address();
     puts("sprtag: ok");
     return 0;

@@ -7,7 +7,9 @@
  * Tests, without a host:
  *   DS_SPRTAG=1          tag sprites whatever g_sprtag_on says
  *   DS_SPRTAG_LOG=file   each frame, the sprites the renderer draws and their
- *                        tags (read by tools/stereo_tags_check.py)
+ *                        tags (read by tools/stereo_tags_check.py), and
+ *                        last its opaque pixels, one hex digit for four,
+ *                        row by row (read by tools/stereo_check.py)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,10 +133,38 @@ void sprtag_reset(void)
     missed = 0;
 }
 
+size_t sprtag_size(void) { return sizeof live + sizeof pending; }
+
+void sprtag_save(uint8_t *out)
+{
+    if (!tagging()) { memset(out, 0, sprtag_size()); return; }
+    memcpy(out, live, sizeof live);
+    memcpy(out + sizeof live, pending, sizeof pending);
+}
+
+void sprtag_load(const uint8_t *in)
+{
+    memcpy(live, in, sizeof live);
+    memcpy(pending, in + sizeof live, sizeof pending);
+    missed = 0;
+}
+
 /* ---- log for tools/stereo_tags_check.py ---- */
 
 static FILE *log_out;
 static void (*next_vblank_cb)(void);
+
+static void log_shape(uint16_t tile, int w, int h)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0, bits = 0; x < w; x++) {
+            int px = tile & 0x0800 ? w - 1 - x : x, py = tile & 0x1000 ? h - 1 - y : y;
+            uint8_t b = g_vram[(((tile + px / 8 * (h / 8) + py / 8) & 0x7FF) * 32 + py % 8 * 4 + px % 8 / 2) & 0xFFFF];
+            bits = bits << 1 | ((px & 1 ? b & 15 : b >> 4) != 0);
+            if (x % 4 == 3) fputc("0123456789ABCDEF"[bits & 15], log_out);
+        }
+    fputc('\n', log_out);
+}
 
 /* At the start of vblank, when the host renders: the table and the tags are
  * the ones the picture is made from. Installed when the game first emits a
@@ -157,9 +187,10 @@ static void log_frame(void)
         spr_tag t;
         fprintf(log_out, "spr %d %d %d %d %d %04X %d ", index, x, y, w, h, vram16(e + 4), vis);
         if (sprtag_get(index, &t))
-            fprintf(log_out, "%06X %06X %d %d %d %d %d\n", (unsigned)t.obj, (unsigned)t.part, t.gx, t.gy, t.h, t.shadow, t.screen);
+            fprintf(log_out, "%06X %06X %d %d %d %d %d ", (unsigned)t.obj, (unsigned)t.part, t.gx, t.gy, t.h, t.shadow, t.screen);
         else
-            fprintf(log_out, "none\n");
+            fprintf(log_out, "none ");
+        log_shape(vram16(e + 4), w, h);
         index = s & 0x7F;
         if (index == 0 || index >= max) break;
     }

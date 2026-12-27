@@ -6,6 +6,7 @@
  */
 #ifndef DS_SPRTAG_H
 #define DS_SPRTAG_H
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -23,5 +24,10 @@ void spr_tag_commit(void);                                                  /* U
 /* The tag of sprite table entry `index` (0..79), if it is still valid for the entry now in VRAM. */
 int sprtag_get(int index, spr_tag *out);
 void sprtag_reset(void);                   /* state load, rewind, game change */
+/* All tags, to keep beside a machine state in memory (never in a file: a tag is only good for the
+ * state it was kept with). Kept while tagging was off, they are none. */
+size_t sprtag_size(void);
+void sprtag_save(uint8_t *out);
+void sprtag_load(const uint8_t *in);       /* right after cpu_state_load */
 
 #endif

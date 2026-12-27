@@ -1,6 +1,7 @@
 """Check the eye pictures written by --shot-every while stereo 3D is on.
 
 usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS]
+       python -I tools/stereo_check.py DIR --scale S --range R --converge C --sprites LOG [--heights DUMPS]
        python -I tools/stereo_check.py DIR --expect-flat
 
 DIR holds frame_NNNNNN.bmp (the ordinary frame) and, for playfield frames,
@@ -17,6 +18,13 @@ measured beside the buildings only, and on every STEP_LINES-th line each stretch
 of building pixels with one disparity must have moved by the disparity of the
 ground row under it. Either can be hidden, by the player's helicopter or by a
 message on the screen, so a small share may miss.
+
+With --sprites only the sprites are checked. LOG is what the same run wrote with
+DS_SPRTAG_LOG=LOG in the environment. In every logged playfield frame that has eye
+pictures, each sprite in view must have a tag. In the eye pictures each part of an
+object must be, in one piece, at the disparity of the ground point in its tag, or
+nearer where a building is behind it (which takes --heights to know). And the shadow
+of an object in the air must have moved by as much as the object above it.
 """
 import argparse
 import collections
@@ -40,6 +48,8 @@ TRIM = 2                # game pixels left out at a stretch's ends, where a near
 HIT = 0.90              # share of the measured stretches that must be where they belong
 MEASURED = 20           # stretches a run must measure off the ground's depth, or it proves little
 ROW_MIN, ROW_MAX = -64, LINES - 1 + 80      # as in src/stereo/stereo_depth.h
+SPRITE_PIXELS = 24      # a part with fewer pixels in view is not measured
+SPRITE_SAMPLES = 150    # pixels compared in each part, about
 DECIDED = 4             # sampled lines that must pin down one offset, or the check proves little
 
 
@@ -167,6 +177,125 @@ def check_buildings(d, left, right, args, count):
                              score[want] * 100, ground))
 
 
+def tool(name):
+    """Another script of this folder."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def parts_of(sprites, width):
+    """The pixels in view of each part: {tag: [(column, line, high priority)]}. An earlier sprite hides a later one."""
+    taken, parts = set(), {}
+    for s in sprites:
+        if not s.vis or not s.tag:
+            continue
+        px = parts.setdefault(s.tag, [])
+        digits = s.w // 4
+        for y in range(s.h):
+            bits = int(s.shape[y * digits:(y + 1) * digits], 16)
+            for x in range(s.w):
+                at = s.x + x + (width - 320) // 2, s.y + y
+                if bits >> (s.w - 1 - x) & 1 and 0 <= at[0] < width and 0 <= at[1] < LINES and at not in taken:
+                    taken.add(at)
+                    px.append(at + (s.tile >> 15,))
+    return parts
+
+
+def measure(px, left, right, plain, scale):
+    """The share of a part's pixels that both eyes show at each disparity."""
+    grow = left.w // plain.w
+    px = px[::max(1, len(px) // SPRITE_SAMPLES)]
+    want = []
+    for x, line, _ in px:
+        for sub in {0, scale - 1}:              # both ends, to see a shift of one sub-pixel
+            X = x * scale + sub
+            want.append((X, line * scale, plain.px[line * scale // grow * plain.w + X // grow]))
+    score = {}
+    for d in range(-SEARCH, SEARCH + 1):
+        a, b = eye_shift(d, "L"), eye_shift(d, "R")
+        hits = seen = 0
+        for X, Y, c in want:
+            if 0 <= X + a < left.w and 0 <= X + b < left.w:
+                seen += 1
+                hits += left.px[Y * left.w + X + a] == c and right.px[Y * left.w + X + b] == c
+        score[d] = hits / seen if seen * 2 > len(want) else 0
+    return score
+
+
+def check_sprites(args, lefts, load):
+    """Compare the sprites in the eye pictures with the tags the game's sprites had."""
+    scale, count = args.scale, collections.Counter()
+    shots = {int(os.path.basename(p)[len("frame_"):-len("_L.bmp")]): p[:-len("_L.bmp")] for p in lefts}
+    # The log is written before the frame counter moves on. The hidden frames in which the host takes
+    # the picture of the minimap are in it too; the frames of the same numbers after them are shown.
+    logged = {f[0] + 1: f[4] for f in tool("stereo_tags_check").frames(args.sprites) if f[0] + 1 in shots}
+    for num, sprites in logged.items():
+        base = shots[num]
+        left, right, plain = (Picture(base + e + ".bmp") for e in ("_L", "_R", ""))
+        width = left.w // scale
+        count["frames"] += 1
+        lost = [s.index for s in sprites if s.vis and not s.tag]
+        if lost:
+            fail("frame %d: sprites %s have no tag" % (num, lost))
+        d = load("%06d" % num) if load else None
+        rows = {}
+        moved = collections.defaultdict(dict)
+        for tag, px in parts_of(sprites, width).items():
+            if len(px) < SPRITE_PIXELS:
+                continue
+            ground = 0 if tag.screen else row_disp(args.range, args.converge, tag.gy)
+            near = surely = ground
+            for x, line, high in px if d else ():
+                if line not in rows:
+                    rows[line] = heights_of(d, line, width)
+                if rows[line][x] is not None:
+                    building = row_disp(args.range, args.converge, line + rows[line][x])
+                    near = min(near, building)
+                    surely = min(surely, building) if high else surely
+            score = measure(px, left, right, plain, scale)
+            best = max(score.values())
+            if best == 0 or list(score.values()).count(best) > 1:
+                count["undecided"] += 1
+                continue
+            found = max(score, key=score.get)
+            count["parts"] += 1
+            # a building can lie over a sprite of low priority; where it does is not in the log
+            right_one = near <= found <= surely
+            count["right"] += right_one
+            count["raised"] += near != ground
+            count["raised, right"] += near != ground and right_one
+            count["off their own rows"] += found != row_disp(args.range, args.converge, max(y for _, y, _ in px))
+            if near == ground:
+                moved[tag.obj][tag.part] = tag, found, sum(y for _, y, _ in px) / len(px)
+            if args.verbose and not right_one:
+                print("  frame %d part %06X at row %d, height %d%s: moved by %d (%.0f%%), expected %d (%.0f%%), ground %d"
+                      % (num, tag.part, tag.gy, tag.h, ", a shadow" if tag.shadow else "", found, best * 100, near,
+                         score.get(near, 0) * 100, ground))
+        for parts in moved.values():
+            for tag, shift, y in parts.values():
+                for other, body, top in parts.values():
+                    if tag.shadow and not other.shadow and other.h > tag.h:
+                        count["pairs"] += 1
+                        count["pairs, equal"] += shift == body
+                        count["pairs, body higher"] += top < y
+    n, ok = count["parts"], count["right"]
+    print("sprites: %d frames, every sprite in view tagged; %d parts, %d of them (%.1f%%) where they belong; "
+          "%d over something nearer, %d right; %d not at the depth of their own lowest row; %d without detail"
+          % (count["frames"], n, ok, 100 * ok / max(n, 1), count["raised"], count["raised, right"],
+             count["off their own rows"], count["undecided"]))
+    print("objects in the air and their shadows: %d pairs, %d moved by the same, %d with the object higher in the picture"
+          % (count["pairs"], count["pairs, equal"], count["pairs, body higher"]))
+    if n < MEASURED or count["pairs"] < MEASURED:
+        fail("too few sprites to measure")
+    if ok < HIT * n:
+        fail("%d of %d parts are not where they belong" % (n - ok, n))
+    if count["pairs, equal"] < HIT * count["pairs"] or count["pairs, body higher"] < HIT * count["pairs"]:
+        fail("objects and their shadows are not at one depth")
+
+
 def one_colour(col):
     return col == col[:3] * (len(col) // 3)
 
@@ -271,7 +400,8 @@ def main():
     ap.add_argument("--converge", type=int, default=0)
     ap.add_argument("--expect-flat", action="store_true")
     ap.add_argument("--heights", metavar="DUMPS")
-    ap.add_argument("--verbose", action="store_true", help="with --heights: print the stretches that miss")
+    ap.add_argument("--sprites", metavar="LOG")
+    ap.add_argument("--verbose", action="store_true", help="with --heights or --sprites: print what misses")
     args = ap.parse_args()
     if not os.path.isdir(args.dir):
         fail("%s is not a folder" % args.dir)
@@ -290,6 +420,9 @@ def main():
     if not lefts:
         fail("no eye pictures in %s" % args.dir)
     load, count = load_dumps(args.heights) if args.heights else None, collections.Counter()
+    if args.sprites:
+        check_sprites(args, lefts, load)
+        return
     for path in lefts:
         check_frame(path, args, load, count)
     if not load:

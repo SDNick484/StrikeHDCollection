@@ -31,7 +31,7 @@ MAX_OFFSET = 96
 # A resumed run has all its tags again after this many frames.
 RELOAD_FRAMES = 4
 
-Spr = collections.namedtuple("Spr", "index x y w h tile vis tag")
+Spr = collections.namedtuple("Spr", "index x y w h tile vis tag shape")     # shape: opaque pixels, or None in old logs
 Tag = collections.namedtuple("Tag", "obj part gx gy h shadow screen")
 
 
@@ -49,7 +49,8 @@ def frames(path):
                 tag = None
                 if p[8] != "none":
                     tag = Tag(int(p[8], 16), int(p[9], 16), *map(int, p[10:15]))
-                cur[4].append(Spr(*map(int, p[1:6]), int(p[6], 16), int(p[7]), tag))
+                shape = p[15 if tag else 9:]
+                cur[4].append(Spr(*map(int, p[1:6]), int(p[6], 16), int(p[7]), tag, shape[0] if shape else None))
     if cur:
         yield cur
 
