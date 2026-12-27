@@ -249,6 +249,41 @@ static void test_keep(void)
     CHECK(has(0));
 }
 
+/* Only what the list of the table reaches is drawn. */
+static void test_drawn(void)
+{
+    spr_tag t[80];
+    uint8_t set[80];
+    setup();
+    static const int link[5] = { 3, 0, 1, 2, 0 };   /* 0, 3, 2, 1; not 4 */
+    for (int i = 0; i < 5; i++) {
+        entry(g_vram, TABLE, i);
+        g_vram[TABLE + i * 8 + 3] = (uint8_t)link[i];
+        spr_tag_direct(1, (uint32_t)i + 1, OBJ, PART);
+        CHECK(has(i));
+    }
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i < 4));
+    CHECK(t[1].obj == OBJ && t[1].part == PART && t[1].gy == t[3].gy);
+    g_vram[TABLE + 3 * 8 + 3] = 100;                /* a link out of the table ends the list */
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0 || i == 3));
+    g_vram[TABLE + 3] = 70;                         /* an entry without a tag does not end it */
+    g_vram[TABLE + 70 * 8 + 3] = 1;
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0 || i == 1));
+    g_vreg[12] = 0;                                 /* the narrow mode's table has 64 entries */
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0));
+    g_vreg[12] = 0x81;
+    g_vram[TABLE + 1 * 8 + 3] = 1;                  /* a list that never ends */
+    sprtag_drawn(t, set);
+    CHECK(set[0] && set[1] && !set[2]);
+    g_sprtag_on = 0;
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(!set[i]);
+}
+
 static void test_io_address(void)
 {
     spr_tag t;
@@ -268,6 +303,7 @@ int main(void)
     test_reset();
     test_off();
     test_keep();
+    test_drawn();
     test_io_address();
     puts("sprtag: ok");
     return 0;

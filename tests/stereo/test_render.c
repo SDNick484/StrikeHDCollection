@@ -708,7 +708,7 @@ static void want_groups(const vdp_stereo *st)
                 int b_hides = in_front(b->ent) && want_solid(b, x, y), over;
                 if (operator_px(p->v)) over = in_front(a->ent) || !b_hides;     /* it changes what lies below it */
                 else over = want_solid(p, x, y) && (in_front(p->ent) || (!in_front(a->ent) && !b_hides));
-                if (over && a->disp < *near) *near = a->disp;
+                if (over && (!st->spr_main || st->spr_main[p->sprite]) && a->disp < *near) *near = a->disp;
             }
         }
     }
@@ -795,7 +795,7 @@ static eyes render_world(vdp_stereo *st, int scale, const vdp_hd *hd)
     eyes e = eyes_new(HN, HCROP, scale);
     *st = request(&e, HCROP, scale, ask.line_disp);
     st->row_disp = ask.row_disp; st->row0 = ask.row0; st->rows = ask.rows; st->bare = ask.bare;
-    st->spr_disp = ask.spr_disp; st->spr_group = ask.spr_group;
+    st->spr_disp = ask.spr_disp; st->spr_group = ask.spr_group; st->spr_main = ask.spr_main;
     o.stereo = st;
     if (scale % 2 == 0) o.parallel = split;
     art_pack = hd;
@@ -1183,7 +1183,7 @@ static void test_heights_pack(void)
 /* ---------------- sprites ---------------- */
 
 static int16_t spr_disp[80];
-static uint8_t spr_group[80];
+static uint8_t spr_group[80], spr_main[80];
 
 /* Every sprite with a depth, or none: groups of several entries, each somewhere on the ground. */
 static void random_groups(vdp_stereo *st)
@@ -1192,9 +1192,10 @@ static void random_groups(vdp_stereo *st)
     for (int g = 0; g < 12; g++) at[g] = rows[rnd(STEREO_ROWS)];
     for (int k = 0; k < 80; k++) {
         spr_group[k] = (uint8_t)rnd(12);
+        spr_main[k] = (uint8_t)rnd(2);
         spr_disp[k] = (int16_t)(spr_group[k] ? at[spr_group[k]] + rnd(3) : 77);     /* group 0: not to be used */
     }
-    st->spr_disp = spr_disp; st->spr_group = spr_group;
+    st->spr_disp = spr_disp; st->spr_group = spr_group; st->spr_main = spr_main;
 }
 
 /* Noise, with and without shadow mode, a pack, and depths for the sprites. */
@@ -1353,17 +1354,18 @@ static void test_sprite_over_building(void)
     eyes_free(&e);
 }
 
-/* From the tags to the picture: an object that is partly over a building comes nearer as a whole, and
- * neither its shadow nor another object comes with it. */
+/* From the tags to the picture: an object whose body is over a building comes nearer as a whole, and
+ * neither its shadow nor another object comes with it. Its rotor over the building moves nothing. */
 static void test_objects(void)
 {
-    enum { LINE = 104, X = 160, GROUND = 60, BODY = 0xFF2000, ROTOR = 0xFF2100, SHADOW = 0xFF2200, SHADOW_2 = 0xFF2300 };
+    enum { LINE = 104, X = 160, GROUND = 60, ROTOR = 0xFF2000, BODY = 0xFF2100, SHADOW = 0xFF2200, SHADOW_2 = 0xFF2300 };
     enum { THIS = 0xFF1000, OTHER = 0xFF1100, N = 9 };
     static const struct { int part, colour, x, y; } drawn[] = {     /* one table entry each */
         { ROTOR, 1, X, LINE }, { BODY, 2, X - 24, LINE }, { SHADOW, 3, X, LINE + 24 }, { SHADOW_2, 5, X - 24, LINE + 24 },
     };
     for (int over = -1; over < 4; over++) {         /* which of them is over the block */
         vdp_stereo st = sprite_scene();
+        st.spr_main = spr_main;
         const int own = rows[GROUND - STEREO_ROW_MIN], wall = rows[LINE + 107 - STEREO_ROW_MIN];
         spr_tag t[N];
         uint8_t set[N];
@@ -1390,9 +1392,9 @@ static void test_objects(void)
             int y = drawn[over].y;
             block(0, drawn[over].x / 8, y / 8, 1, 1, entry(4, 0, 0, 0), LINE + 100 - y);
         }
-        stereo_sprites(t, set, N, rows, spr_disp, spr_group);
+        stereo_sprites(t, set, N, rows, spr_disp, spr_group, spr_main);
         eyes e = render_world(&st, 4, NULL);
-        int object = over == 0 || over == 1 ? wall : own;
+        int object = over == 1 ? wall : own;         /* the rotor alone moves nothing */
         CHECK(wall < own - 4);
         check_run(&e, LINE, 1, X, 8, object, __LINE__);
         check_run(&e, LINE, 2, X - 24, 8, object, __LINE__);
@@ -1403,6 +1405,34 @@ static void test_objects(void)
         eyes_free(&e);
         CHECK(!spr_group[6] && spr_group[7] && spr_group[7] == spr_group[3] && spr_group[8] == spr_group[1]);
     }
+}
+
+/* The rotor turns, and the body is cut off by the picture's edge: the body stays the main part, however
+ * many sprites each has, and wherever they are in the table. */
+static void test_main_part(void)
+{
+    enum { N = 12 };
+    for (int rotor = 0; rotor <= 6; rotor++)
+        for (int body = 0; body <= 3; body++)
+            for (int turned = 0; turned < 2; turned++) {
+                spr_tag t[N];
+                uint8_t set[N];
+                memset(set, 0, sizeof set);
+                memset(t, 0, sizeof t);
+                for (int i = 0; i < rotor + body; i++) {
+                    int at = turned ? N - 1 - i : i;
+                    set[at] = 1;
+                    t[at].obj = 0xFF1000;
+                    t[at].part = i < rotor ? 0xFF10C0 : 0xFF1120;
+                }
+                /* a shadow has a higher number still */
+                int s = turned ? 0 : N - 1;
+                set[s] = 1;
+                t[s] = (spr_tag){ .shadow = 1, .obj = 0xFF1000, .part = 0xFF1180 };
+                stereo_sprites(t, set, N, rows, spr_disp, spr_group, spr_main);
+                for (int i = 0; i < N; i++)
+                    CHECK(spr_main[i] == (set[i] && (t[i].shadow || !body || t[i].part == 0xFF1120)));
+            }
 }
 
 /* What the tags give without anything in the way. */
@@ -1421,7 +1451,7 @@ static void test_object_depths(void)
     t[4].gy = 90; t[4].obj = t[3].obj;
     t[5] = t[3];                                    /* not a tag */
     t[6].gy = 200; t[6].obj = t[3].obj; t[6].shadow = 1;
-    stereo_sprites(t, set, N, rows, spr_disp, spr_group);
+    stereo_sprites(t, set, N, rows, spr_disp, spr_group, spr_main);
     CHECK(spr_disp[0] == rows[0] && spr_disp[1] == rows[STEREO_ROWS - 1] && rows[0] > rows[STEREO_ROWS - 1]);
     CHECK(spr_disp[2] == 0 && rows[10 - STEREO_ROW_MIN] != 0);
     CHECK(rows[90 - STEREO_ROW_MIN] < rows[40 - STEREO_ROW_MIN]);
@@ -1600,6 +1630,7 @@ int main(void)
     test_sprite_groups();
     test_sprite_over_building();
     test_objects();
+    test_main_part();
     test_object_depths();
     test_sprite_order();
     test_sprite_shadow();

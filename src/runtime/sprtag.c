@@ -126,6 +126,17 @@ int sprtag_get(int index, spr_tag *out)
     return 1;
 }
 
+void sprtag_drawn(spr_tag t[SPR_MAX], uint8_t set[SPR_MAX])
+{
+    memset(set, 0, SPR_MAX);
+    int max = wide_mode() ? SPR_MAX : 64, index = 0;
+    for (int k = 0; k < max; k++) {         /* as in draw_sprites: a list that never ends stops here */
+        set[index] = (uint8_t)sprtag_get(index, &t[index]);
+        index = g_vram[(table_base() + (uint32_t)index * 8 + 3) & 0xFFFF] & 0x7F;
+        if (index == 0 || index >= max) break;
+    }
+}
+
 void sprtag_reset(void)
 {
     memset(live, 0, sizeof live);

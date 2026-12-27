@@ -12,7 +12,7 @@
 static stereo_params par;
 static int16_t line_disp[STEREO_LINES], row_disp[STEREO_ROWS];
 static int16_t spr_disp[VDP_SPRITES];       /* of this frame's sprite table */
-static uint8_t spr_group[VDP_SPRITES];
+static uint8_t spr_group[VDP_SPRITES], spr_main[VDP_SPRITES];
 static int crop, ready;
 static uint32_t bare;                       /* 0 except in tests */
 
@@ -67,8 +67,8 @@ static void sprite_depths(void)
 {
     spr_tag t[VDP_SPRITES];
     uint8_t set[VDP_SPRITES];
-    for (int i = 0; i < VDP_SPRITES; i++) set[i] = (uint8_t)sprtag_get(i, &t[i]);
-    stereo_sprites(t, set, VDP_SPRITES, row_disp, spr_disp, spr_group);
+    sprtag_drawn(t, set);
+    stereo_sprites(t, set, VDP_SPRITES, row_disp, spr_disp, spr_group, spr_main);
 }
 
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
@@ -83,7 +83,7 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
     sprite_depths();
     req = (vdp_stereo){ .scale = par.scale, .crop = crop, .line_disp = line_disp,
                         .row_disp = row_disp, .row0 = STEREO_ROW_MIN, .rows = STEREO_ROWS,
-                        .spr_disp = spr_disp, .spr_group = spr_group,
+                        .spr_disp = spr_disp, .spr_group = spr_group, .spr_main = spr_main,
                         .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH, .bare = bare };
     live = 1;
     live_scale = par.scale;

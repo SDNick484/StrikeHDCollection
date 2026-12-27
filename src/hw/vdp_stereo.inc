@@ -170,7 +170,7 @@ static int stereo_over_a(const stereo_job *J, uint32_t vs, uint32_t va, uint32_t
 }
 
 /* The depth of every sprite: the nearest of the table entries that its group
- * is drawn from, or of the plane A pixels that any part of it shows over. The
+ * is drawn from, or of the plane A pixels that its main part shows over. The
  * game draws the helicopter over buildings taller than it flies, and it must
  * not look sunk into them. This looks at the whole frame, so it runs before
  * the lines are shared out. */
@@ -186,7 +186,7 @@ static void stereo_sprite_depths(stereo_job *J)
             int e = drawn[fsprite[line][i]].entry, g = st->spr_group[e];
             if (!g) continue;
             if (st->spr_disp[e] < near[g]) near[g] = st->spr_disp[e];
-            if (!va) continue;
+            if (!va || (st->spr_main && !st->spr_main[e])) continue;
             int d = stereo_plane_a(st, line, i);
             if (d < near[g] && stereo_over_a(J, vs, va, fbuf_b[line][i])) near[g] = d;
         }

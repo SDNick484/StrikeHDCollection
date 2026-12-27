@@ -25,9 +25,10 @@ it belongs.
 With --sprite-depths only the sprites are checked, with a LOG of the same kind. In
 every logged playfield frame that has eye pictures, each sprite in view must have a
 tag. In the eye pictures each part of an object must be, in one piece, at the
-disparity of the ground point in its tag, or nearer where a building is behind any
-part of the object (which takes --heights to know). All parts of an object but its
-shadow must be at the same disparity. And the shadow of an object in the air must have
+disparity of the ground point in its tag, or nearer where a building is behind the
+main part of the object (which takes --heights to know; src/stereo/stereo_sprites.h
+says which part that is). All parts of an object but its shadow must be at the same
+disparity. And the shadow of an object in the air must have
 moved by as much as the object above it.
 """
 import argparse
@@ -280,11 +281,15 @@ def check_sprite_depths(args, lefts, load):
         rows = {}
         moved, whole = collections.defaultdict(dict), collections.defaultdict(list)
         parts = parts_of(sprites, width)
-        reach = {}                                  # object, or part of its shadow -> the depths it can have
+        main = {}                                   # what moves as one -> its main part
+        for s in sprites:
+            if s.tag:
+                main[piece_of(s.tag)] = max(main.get(piece_of(s.tag), 0), s.tag.part)
+        reach = {}                                  # what moves as one -> the depths it can have
         for tag, px in parts.items():
             ground = 0 if tag.screen else row_disp(args.range, args.converge, tag.gy)
             near = surely = ground
-            for x, line, high in px if d else ():
+            for x, line, high in px if d and tag.part == main[piece_of(tag)] else ():
                 if line not in rows:
                     rows[line] = heights_of(d, line, width)
                 if rows[line][x] is not None:

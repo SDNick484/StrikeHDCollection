@@ -59,8 +59,8 @@ typedef struct {
  * 0) gets that of row y + zz, clamped to row0 .. row0 + rows - 1, and the Window plane gets 0.
  * With spr_disp and spr_group, every sprite has one disparity, looked up by its entry in the
  * sprite table: spr_disp[entry]. Entries with the same spr_group are parts of one thing with one
- * disparity: the nearest of those that are drawn, or, where any of it shows over a nearer pixel of
- * plane A, that pixel's. Group 0 means
+ * disparity: the nearest of those that are drawn, or, where an entry with spr_main shows over a
+ * nearer pixel of plane A, that pixel's. Group 0 means
  * no depth data: such an entry gets the ground's disparity on its bottom row. The ordinary frame is
  * unchanged. A request that breaks a limit below, or lacks fb or line_disp, is skipped without
  * notice: fb keeps its old contents. crop must cover the largest shift
@@ -73,6 +73,7 @@ typedef struct {
     int row0, rows;             /* rows is at least 1 with row_disp */
     const int16_t *spr_disp;    /* VDP_SPRITES entries each; either NULL = sprites lie on the */
     const uint8_t *spr_group;   /* ground, each line at the depth of that line */
+    const uint8_t *spr_main;    /* the same; NULL = all entries */
     uint32_t *fb[2];            /* left, right; XRGB */
     int pitch;                  /* in pixels, at least (n - 2 * crop) * scale */
     uint32_t bare;              /* tests: the colour for sub-pixels beyond the rendered columns; 0 = the backdrop, as usual */
