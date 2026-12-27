@@ -184,7 +184,7 @@ Result:
 
 **6.1** Hover, and compare the helicopter with its shadow.
 
-Expected: the helicopter floats above its shadow, both at the same depth, and no part of it splits off.
+Expected: the helicopter floats above its shadow, both at the same depth. Rotor and body never split.
 
 Result:
 
@@ -194,21 +194,33 @@ Expected: the helicopter is in front of the building, never cut into it.
 
 Result:
 
-**6.3** Fire all three weapons, watch explosions, and pick up a person or a crate with the hoist.
+**6.3** Cross the edge of a tall building slowly, then hover with the helicopter partly over it.
 
-Expected: shots, explosions, the winch, and what hangs from it sit at sensible depths, and none of them jumps.
-
-Result:
-
-**6.4** Press **F5** in flight, fly on, press **F7**. Watch the moment of the load.
-
-Expected: no visible jump of sprites in depth. One frame with them painted on the ground is acceptable after a load.
+Expected: the helicopter stays in one piece. Its depth may step in one frame as its body starts or stops covering the building (the shadow keeps its own depth). Record whether it keeps shivering.
 
 Result:
 
-**6.5** Hold **Backspace** to rewind for a few seconds (Settings → **System** → **Rewind** is on).
+**6.4** Fire all three weapons, watch explosions, pick up a person or a crate with the hoist, and watch a vehicle driving right beside a tall building.
+
+Expected: shots and explosions are in one piece at sensible depths. The hoist and a moving vehicle beside a tall building were never seen in test runs, so record what they look like. A vehicle may step in depth as it starts or stops covering the building.
+
+Result:
+
+**6.5** Press **F5** in flight, fly on, press **F7**. Watch the moment of the load.
+
+Expected: sprites may be painted on the ground for one picture (a few at a busy moment), then are back at their depths. Save files work as before.
+
+Result:
+
+**6.6** Hold **Backspace** to rewind for a few seconds (Settings → **System** → **Rewind** is on).
 
 Expected: no one-frame jump of sprites during the rewind or when it ends.
+
+Result:
+
+**6.7** In flight, press **Esc**, set **Stereo 3D** to **Off**, and resume. Fly, press **Esc**, set it to **Side by Side**, look behind the menu, then resume.
+
+Expected: behind the menu the ground and buildings have depth, but sprites are painted on the ground (the helicopter can lean). They get their depths as soon as the game resumes.
 
 Result:
 
@@ -216,7 +228,7 @@ Result:
 
 **7.1** Read the HUD, the minimap, an in-game message, and the menu.
 
-Expected: each is single and sharp (not doubled), at screen depth.
+Expected: each is single and sharp (not doubled), at screen depth. A helicopter or other object drawn over an in-game message bar can come to screen depth while it is there.
 
 Result:
 
@@ -266,13 +278,13 @@ Result:
 
 ## 9. The other games
 
-**9.1** Repeat 5.1, 6.1, and 6.2 in Jungle Strike (menu → **Switch Game**).
+**9.1** Repeat 5.1 and 6.1 to 6.3 in Jungle Strike (menu → **Switch Game**).
 
 Expected: the same. Trees, signs, gate posts, and one pylon column lie flat.
 
 Result:
 
-**9.2** Repeat 5.1, 6.1, and 6.2 in Urban Strike.
+**9.2** Repeat 5.1 and 6.1 to 6.3 in Urban Strike.
 
 Expected: the same.
 

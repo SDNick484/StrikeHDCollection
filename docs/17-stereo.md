@@ -1,6 +1,6 @@
 # Stereo 3D
 
-Side by side stereo for XR glasses and 3D displays: each half of the window holds one eye's picture, the tilted battlefield recedes into the screen, and buildings stand up from it. The games are 2D, so there is no depth buffer. The depth is built from what each game knows about its own scene.
+Side by side stereo for XR glasses and 3D displays: each half of the window holds one eye's picture, the tilted battlefield recedes into the screen, buildings stand up from it, and the helicopter floats above its shadow. The games are 2D, so there is no depth buffer. The depth is built from what each game knows about its own scene.
 
 **Nothing has been viewed on real glasses or a real 3D display yet.** Everything here was checked from the code, from tests, and from screenshots. The hardware checklist is `docs/checklists/stereo.md`.
 
@@ -34,20 +34,24 @@ At 100% depth, the disparity between the bottom and top screen lines is 3% of th
 - A few building parts still lie flat because the game's depth maps do not cover them: a pylon column in Jungle Strike, the outer columns of a pyramid tower in Urban Strike campaign 4, and the end of a low wing in Urban Strike campaign 7.
 - A step in depth inside a building that is wider than 2 sub-pixels shows a sliver of the layer below. Narrower seams are closed.
 - The HUD, minimap, menus, messages, the pause map, cutscenes, and the launcher are flat at screen depth. Operating system file dialogs and error boxes are not doubled.
+- An object's depth steps in one frame when its body starts or stops covering something nearer. At the edge of a tall building this can happen several times in quick succession.
+- On-screen message bars are part of plane A at screen depth, so an object drawn over one can come to screen depth while it is there.
+- After a save file is loaded, sprites are at the fallback depth for one picture, or a few at a busy moment.
+- Turning Stereo 3D on in the pause menu, after pausing with it off, shows sprites at the fallback depth until the game resumes.
+- Not reached in any test flight: the hoist, a moving vehicle directly beside a tall building, and any screen-space sprite.
 - Build HD Pack has not been run with stereo on.
 - Depth and convergence defaults are first guesses that have not been tuned on glasses.
 
-<!-- SPRITES: verify against merged code -->
 ## Sprites
 
 The helicopter, vehicles, people, shots, and explosions are hardware sprites, and each gets a depth from the game object it belongs to.
 
-- **One depth for each part of an object,** never for each hardware sprite, so an object never splits.
+- **One depth for each object.** All of an object's parts except its shadow move together, so it never splits (a helicopter's rotor and body stay at one depth). Each shadow part keeps a depth of its own.
 - **The depth comes from the ground point under it.** Height is already part of where a sprite is drawn, so the helicopter has the same depth as its shadow and floats above it.
-- **In front of a nearer building,** where a sprite wins by priority over a building pixel that is nearer than its own depth, the whole part takes the building's depth. The helicopter never appears to sink into a tower it is flying over.
-- **Screen-space objects** (Desert Strike has some) get no depth: they sit at screen depth.
-- **A sprite without a tag** falls back to the ground depth of its bottom row, so it looks painted on the ground.
-- Tags are switched on only while stereo is on. They must not survive into a different moment: a state load or a rewind step must not show a frame of sprites at another moment's depth.
+- **In front of a nearer building,** where the object's main part (its body) wins by priority over a plane A pixel nearer than the object's own depth, the whole object takes that depth, so it never looks sunk into a tower it is flying over. Other parts, such as a rotor, cannot pull it. The main part is the one with the highest address in the game's memory among the drawn parts that are not shadows.
+- **What covers what** does not change: the game's priorities between layers, and its drawing order between sprites, still decide. Depth never does.
+- **Screen-space objects** (a flag only Desert Strike sets) start at screen depth instead of a ground depth.
+- **A sprite without a tag** falls back to the ground depth of its own bottom row, so it looks painted on the ground. This is per hardware sprite, so a large object without tags can lean.
 
 ### Tags and patches
 
@@ -60,7 +64,9 @@ The helicopter, vehicles, people, shots, and explosions are hardware sprites, an
 | Urban Strike | `00D188`, `00D222` | `spr_tag_buffered(...)` |
 | Urban Strike | `00752A` | `spr_tag_commit()` |
 
-Desert and Jungle Strike write the sprite table straight to the VDP. Urban Strike builds it in RAM and copies it during vblank, so its tags wait for that copy. A tag is used only if the table entry in video memory still has the same y, size, tile, and x as when the tag was made.
+Desert and Jungle Strike write the sprite table straight to the VDP. Urban Strike builds it in RAM and copies it during vblank, so its tags wait for that copy. A tag is used only if the table entry in video memory still has the same y, size, tile, and x as when the tag was made, and only for entries in the list the VDP draws.
+
+Tags are made only while stereo is on. Rewind (and the minimap capture, which saves and restores the machine) keeps them beside each snapshot, in host memory only. Loading a save file or starting a game clears them, and save files are unchanged.
 
 ## How it works
 
@@ -68,7 +74,7 @@ Desert and Jungle Strike write the sprite table straight to the VDP. Urban Strik
 
 **Building heights.** Each map object has a depth byte map, the one the game uses to decide what hides what. `strike_ws_heights` (`games/strike_world.c`) turns it into a height and a slope (wall or level) for every cell of the building layer, column by column, and caches the result for each object. Where a map ends before a tall, solid wall does (Urban Strike's black tower), the wall goes on as in the nearest column that has data. If a frame finds the game's object list cut short, heights are held from the frame before, for two frames at most. A destroyed building loses its depth map, so its rubble lies flat.
 
-**Composition.** The renderer (`src/hw/vdp_stereo.inc`) shifts each of the three layers (sprites, plane A, plane B) line by line for each eye, then combines them in the game's own priority order. Disparity never decides what covers what. Plane B is the ground, plane A holds the buildings, and the Window plane stays at screen depth. The shifting is done in sub-pixels: four to a game pixel, which is also the HD pack's scale when a pack is active. Shadow and highlight are applied after the shift.
+**Composition.** The renderer (`src/hw/vdp_stereo.inc`) shifts each of the three layers (sprites, plane A, plane B) line by line for each eye, then combines them in the game's own priority order. Disparity never decides what covers what. Plane B is the ground, plane A holds the buildings, the Window plane stays at screen depth, and each sprite has the depth of its object. The shifting is done in sub-pixels: four to a game pixel, which is also the HD pack's scale when a pack is active. Shadow and highlight are applied after the shift.
 
 **Margin.** Shifting needs picture beyond both edges. Stereo adds its largest shift to the widescreen extension (rounded up to a multiple of 8), renders that wider picture, and crops it back. With widescreen off, the game therefore runs with a few extra columns while stereo is on.
 
@@ -80,6 +86,7 @@ Desert and Jungle Strike write the sprite table straight to the VDP. Urban Strik
 |---|---|
 | `src/stereo/stereo_depth.{c,h}` | Depth model: disparity by row, margin, seam closing. |
 | `src/stereo/stereo_warp.{c,h}` | Where each source pixel lands in one eye. |
+| `src/stereo/stereo_sprites.{c,h}` | Sprite tags to depths and groups. |
 | `src/hw/vdp_stereo.inc` | Composition, included by `vdp_render.c`. |
 | `src/host/stereo.{c,h}` | Settings to tables, eye pictures, window halves, mouse. |
 | `src/runtime/sprtag.{c,h}` | Sprite tags. |
@@ -112,7 +119,23 @@ python3 -I tools/stereo_check.py check/shots --scale 4 --range 19 --converge 0 \
   --heights check/dumps --sprites check/sprites.log
 ```
 
-`--range` is the bottom to top disparity in sub-pixels: 19 is the value for 4:3 at depth 50. `--expect-flat` checks a folder that should have no depth.
+`--range` is the bottom to top disparity in sub-pixels: 19 is the value for 4:3 at depth 50. With `--heights`, `--sprites LOG` measures the buildings with what a sprite can cover left out.
+
+**Sprite depths.** `--sprite-depths LOG` checks only the sprites, using the same log: each has a tag, each part is at its ground point's depth (or nearer, for a building behind the main part, which needs `--heights`), all of an object but its shadow has one depth, and the shadow of an object in the air moves as far as the object. It cannot be combined with `--sprites`. It needs a flight long enough to measure parts and shadows (the short input file above is too little). `tools/make_inputs.py` makes one; its later presses of Start pause the game, so take them out first:
+
+```sh
+python3 tools/make_inputs.py 1 check/fly.txt 6000
+awk '$1 > 900 && $2 == "S" { print $1 " "; next } { print }' check/fly.txt > check/flight.txt
+rm -f check/shots/* check/dumps/*
+XDG_DATA_HOME="$PWD/check" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  DS_ST_HEIGHTS=check/dumps DS_ST_HEIGHTS_EVERY=30 DS_SPRTAG=1 DS_SPRTAG_LOG=check/sprites.log \
+  ./build/StrikeCollectionHD rom/desert_strike.bin --frames 6000 \
+  --inputs check/flight.txt --shot-every 30 check/shots
+python3 -I tools/stereo_check.py check/shots --scale 4 --range 19 --converge 0 \
+  --sprite-depths check/sprites.log --heights check/dumps
+```
+
+`--expect-flat` checks a folder that should have no depth.
 
 **Heights.** `tools/stereo_heights_check.py rom/desert_strike.bin inputs.txt` flies a scripted input file and compares the heights with the game's own tables. `--widescreen 4` checks 32:9, and `--destroy` checks that a destroyed building loses its height. A review noted that one Urban Strike campaign 6 sweep fails it, for a reason not yet traced.
 
