@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "strike_engine.h"
 
 /* Not assert(): the checks must run in Release builds too. */
@@ -173,7 +174,7 @@ static void test_walls(void)
     /* the map covers half of a wall: the rest has the same height on the same row, but not where it is empty */
     static const char *const half[WH] = { "SSS...", "SSSS..", "SSSSS.", "SSSSSS", "SSSSS.", "SSSSSS", "SSSSSS", "...SSS" };
     static const int none[WW] = { -1, -1, -1, -1, -1, -1 }, right[WW] = { -1, -1, -1, 7, 7, 7 };
-    static const int gap[WW] = { 7, 7, -1, 7, 7, 7 }, steps[WW] = { 7, -1, -1, -1, 8, -1 };
+    static const int gap[WW] = { 7, 7, -1, 7, 7, 7 }, steps[WW] = { 7, -1, -1, -1, 8, -1 }, two_right[WW] = { -1, -1, 7, -1, -1, 8 };
     wall(half, covered);
     for (int i = 0; i < 3; i++) col(i, "76543210");
     col(3, "06543210");
@@ -193,6 +194,8 @@ static void test_walls(void)
     static const char *const two[WH] = { "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS" };
     wall(two, steps);
     for (int i = 0; i < WW; i++) col(i, i < 3 ? "-7654321" : "87654321");
+    wall(two, two_right);
+    for (int i = 0; i < WW; i++) col(i, i < 4 ? "-7654321" : "87654321");
 
     /* a painted shadow is dithered: it lies on the ground, however far up the picture it goes */
     static const char *const shadow[WH] = { "SSSd..", "SSSdd.", "SSSddd", "SSSddd", "SSSddd", "SSSddd", "SSSddd", "......" };
@@ -224,6 +227,54 @@ static void test_walls(void)
     ram32(cfg.level_ptr, LEVEL + 0x80);
     frame(101);
     for (int i = 2; i < WW; i++) col(i, "76565430");
+
+    /* the game loads the patterns while the object is already there: heights follow */
+    wall(shadow, covered);
+    memset(&g_vram[0x35 * 32], 0x11, 32);
+    frame(101);
+    col(3, "76543210");
+    memset(&g_vram[0x35 * 32], 0x20, 32);
+    frame(102);
+    col(3, "00000000");
+    /* solid means all of its rows */
+    for (int q = 0; q < 4; q++) {
+        memset(&g_vram[0x35 * 32], 0x11, 32);
+        memset(&g_vram[0x35 * 32 + q * 8], 0x20, 8);
+        frame(103 + (uint64_t)q);
+        col(3, "00000000");
+    }
+}
+
+/* A block pointer to something else can give a rectangle as wide as the tables
+ * hold. Looking for the nearest column with data must not stall the game then:
+ * the time of the search from each column for itself was over a second. */
+static void test_garbage(void)
+{
+    enum { WIDE = 32767, DEPTH = 0x10000 };
+    static const int at[] = { -1, 0, WIDE / 2, WIDE - 1 };     /* the only column with data; -1: none */
+    g_rom_size = DEPTH + WIDE;
+    for (int t = 0; t < 4; t++) {
+        double best = 1e9;
+        for (int k = 0; k < 3; k++) {              /* the best of three, in processor time: other programs don't count */
+            setup();
+            ram32(cfg.level_ptr, LEVEL + 0x40 + (uint32_t)k * 4);
+            list(1);
+            ram16(BLOCK(0) + 4, Y0); ram16(BLOCK(0) + 6, 0);
+            ram16(BLOCK(0) + 8, Y0 + 1); ram16(BLOCK(0) + 10, WIDE);
+            ram16(TILEMAP, WIDE);
+            ram32(0xFF2200 + 0x0C, DEPTH);
+            memset(&g_rom[DEPTH], 0x80, WIDE);
+            if (at[t] >= 0) g_rom[DEPTH + at[t]] = 0;
+            CHECK(strike_ws_world(&cfg, wp, 0, 0));
+            clock_t start = clock();
+            heights();
+            double ms = 1000.0 * (double)(clock() - start) / CLOCKS_PER_SEC;
+            if (ms < best) best = ms;
+        }
+        if (best > 50) { fprintf(stderr, "a garbage rectangle, column %d: %.0f ms\n", at[t], best); exit(1); }
+        for (int k = 0; k < wp[0].w * wp[0].h; k++) CHECK(!z[k] || (at[t] == 0 && k == (Y0 - wp[0].cy0) * wp[0].w));
+    }
+    g_rom_size = 0;
 }
 
 /* A cell without height, then a height in a frame that finds the list cut short. */
@@ -240,6 +291,7 @@ static void test_rise(void)
 int main(void)
 {
     test_walls();
+    test_garbage();
     test_rise();
 
     /* cut short: the heights stay for two frames, not for a third */

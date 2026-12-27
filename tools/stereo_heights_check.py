@@ -232,6 +232,8 @@ class Checker:
                 self.fail("base line", t)
 
     def pixels(self, d):
+        # the columns of objects with a ground line of their own in view
+        own = {(d.owner[k], k % d.w) for k in range(d.w * d.h) if d.base[k] != NO_BASE and d.opaque[k]}
         for k in range(d.w * d.h):
             z, s = d.z[k], d.slope[k]
             if (not z and not s) or d.held[k]:
@@ -250,6 +252,11 @@ class Checker:
                 self.fail("negative", f"{where}: z {z} slope {s}")
             below = k + d.w
             if s and below < d.w * d.h and d.slope[below] and not d.held[below] and d.owner[below] == d.owner[k]:
+                if d.base[k] == d.base[below] == NO_BASE and (d.owner[k], k % d.w) not in own:
+                    # The column beside it lends its ground lines, and those can be of two walls. It need
+                    # not be in view; rules() checks such columns, for objects that were seen whole.
+                    self.count["wall joints left out, no ground line in view"] += 1
+                    continue
                 same = d.base[below] == d.base[k]     # else two walls, one behind the other
                 self.count["wall joints" if same else "wall joints between two walls"] += 1
                 if same and d.z[below] != z - 8:
@@ -321,7 +328,8 @@ class Checker:
         c = self.count
         both = self.full & self.partial
         for name in ("frames", "base lines", "base lines set", "level cells", "wall cells", "wall joints",
-                     "wall joints between two walls", "aerial joints", "max height, with pixels", "base lines of objects not drawn yet",
+                     "wall joints between two walls", "wall joints left out, no ground line in view", "aerial joints",
+                     "max height, with pixels", "base lines of objects not drawn yet",
                      "object cells", "object cells, partly off screen", "objects worked out again", "columns beyond the depth map that stand",
                      "frames with a short object list", "cells that kept their height", "base lines without their object",
                      "of them with pixels, height not kept"):

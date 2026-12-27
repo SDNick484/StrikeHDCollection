@@ -342,21 +342,34 @@ static int wall_goes_on(const map_obj *m, const uint8_t *opaque, int i, const co
     return drawn && solid * 2 >= drawn && c->front - top >= WALL_MIN && c->back - c->top >= WALL_MIN;
 }
 
+#define HC_CELLS 32768                               /* the most cells of an object (see obj_too_big), so also columns */
+
 /* Heights of all the object's cells, on screen or not: worked out from the
- * visible part alone they would change as a building scrolls out of view. */
+ * visible part alone they would change as a building scrolls out of view.
+ * The object can be garbage as wide as HC_CELLS, so nothing here may look
+ * through all columns for each column. */
 static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uint8_t *slope)
 {
+    static column col[HC_CELLS];
+    static int lender[HC_CELLS];                     /* the nearest column with a ground line; at the same distance the left one */
+    int last = -1;
     for (int i = 0; i < m->w; i++) {
-        column c;
-        int from = i;                                /* the column whose ground lines count */
-        if (!obj_column(m, opaque, i, &c)) {
-            for (int d = 1; d < m->w; d++) {         /* at the same distance the left one */
-                if (i - d >= 0 && obj_column(m, opaque, i - d, &c)) { from = i - d; break; }
-                if (i + d < m->w && obj_column(m, opaque, i + d, &c)) { from = i + d; break; }
-            }
-            if (from != i && !wall_goes_on(m, opaque, i, &c)) c.back = NO_BASE;
-        }
-        int top = c.top, front = c.front, back = c.back;
+        if (obj_column(m, opaque, i, &col[i])) last = i;
+        lender[i] = last;
+    }
+    if (last < 0) {                                  /* no depth data: flat */
+        memset(z, 0, (size_t)(m->w * m->h) * sizeof *z);
+        memset(slope, 0, (size_t)(m->w * m->h));
+        return;
+    }
+    for (int i = last; i >= 0; i--) {                /* right of the last one, it is the nearest */
+        if (lender[i] == i) last = i;
+        else if (lender[i] < 0 || last - i < i - lender[i]) lender[i] = last;
+    }
+    for (int i = 0; i < m->w; i++) {
+        int from = lender[i];                        /* the column whose ground lines count */
+        int top = col[from].top, front = col[from].front, back = col[from].back;
+        if (from != i && !wall_goes_on(m, opaque, i, &col[from])) back = NO_BASE;
         int roof = back - top;
         for (int j = 0; j < m->h; j++) {
             int y = (m->y0 + j) * 8, k = j * m->w + i, hh = 0, wall = 0;
@@ -385,7 +398,6 @@ static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uin
  * every use, because the game may still be loading them. When either table is
  * full everything is dropped and the visible objects are worked out again. */
 #define HC_OBJS 128
-#define HC_CELLS 32768
 static struct { map_obj m; int at; } hc_obj[HC_OBJS];       /* at: first cell in the arrays below */
 static int hc_n, hc_used;
 static uint32_t hc_level;
