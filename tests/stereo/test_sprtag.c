@@ -186,7 +186,7 @@ static void test_off(void)
     spr_tag_commit();
     CHECK(!has(0));
 
-    /* Tags from before a gap do not come back, neither the current ones ... */
+    /* Tags from before a gap do not come back: not the current ones, */
     spr_tag_direct(1, 1, OBJ, PART);
     CHECK(has(0));
     g_sprtag_on = 0;
@@ -194,13 +194,18 @@ static void test_off(void)
     spr_tag_direct(1, 1, OBJ, PART);
     g_sprtag_on = 1;
     CHECK(!has(0));
-    /* ... nor those that wait for the copy. */
+    /* and not those that wait for the copy. */
     spr_tag_buffered(OBJ, PART, BUFFER + 8);
     g_sprtag_on = 0;
     spr_tag_commit();
     g_sprtag_on = 1;
     spr_tag_commit();
     CHECK(!has(0));
+    /* Off and on again with nothing emitted in between (a menu over the halted game): they still hold. */
+    spr_tag_direct(1, 1, OBJ, PART);
+    g_sprtag_on = 0;
+    g_sprtag_on = 1;
+    CHECK(has(0));
 }
 
 /* The tags kept beside a state come back with it, those that wait for the copy too. */

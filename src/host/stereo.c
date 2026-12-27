@@ -37,17 +37,9 @@ static int alloc_eyes(void)
     return eye_fb[0] && eye_fb[1];
 }
 
-/* The game's sprites are only tagged while someone looks at the tags. Those
- * from before a pause in that are of another moment. */
-static void tag_sprites(int on)
-{
-    if (on && !g_sprtag_on) sprtag_reset();
-    g_sprtag_on = on;
-}
-
 int stereo_widen(int ext, int max_ext, int pack_scale)
 {
-    tag_sprites(stereo_on());
+    g_sprtag_on = stereo_on();              /* off and on again while halted, the tags still hold: see sprtag.c */
     crop = ready = 0;
     if (!stereo_on() || !alloc_eyes()) return ext;
     par.width_px = 320 + 2 * ext;
