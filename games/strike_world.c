@@ -431,7 +431,9 @@ int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *o, int16_t *z,
 
 /* Test: DS_ST_HEIGHTS=<existing dir> writes what strike_ws_heights() gives for
  * every playfield frame (DS_ST_HEIGHTS_EVERY=<n>: every nth) to heights_<frame>.bin,
- * with what tools/stereo_heights_check.py needs to check it. */
+ * with what tools/stereo_heights_check.py needs to check it. This runs at vblank,
+ * before the frame counter moves on, and --shot-every saves the picture after
+ * that: the dump has the picture's number, one more than g_frame here. */
 static int dump_every = 1;
 static const char *dump_dir(void)
 {
@@ -462,7 +464,8 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     static uint16_t otile[HC_CELLS];
     static uint32_t pixels[512];                 /* checksum of oopaque, to tell a change of the patterns */
     int n = o->w * o->h, nobj = 0, stale = 0, r[4];
-    if (g_frame % (unsigned)dump_every || !strike_ws_heights(c, o, z, slope)) return;
+    unsigned long long frame = g_frame + 1;
+    if (frame % (unsigned)dump_every || !strike_ws_heights(c, o, z, slope)) return;
 
     /* the same again without the cache, and the data it was made from */
     for (int k = 0; k < n; k++) { fz[k] = 0; tile[k] = 0; fslope[k] = opaque[k] = 0; base[k] = NO_BASE; owner[k] = -1; }
@@ -486,12 +489,12 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     for (int k = 0; k < n; k++) stale += z[k] != fz[k] || slope[k] != fslope[k];
 
     char path[600];
-    snprintf(path, sizeof path, "%s/heights_%06llu.bin", dir, (unsigned long long)g_frame);
+    snprintf(path, sizeof path, "%s/heights_%06llu.bin", dir, frame);
     FILE *f = fopen(path, "wb");
     if (!f) return;
     valid_rect(c->overlay_rec, r);
-    int head[14] = { (int)g_frame, c->ground_kind == 0, o->w, o->h, o->cx0, o->cy0, o->ox, o->oy, r[0], r[1], r[2], r[3], nobj, stale };
-    fwrite("SHT3", 1, 4, f);
+    int head[14] = { (int)frame, c->ground_kind == 0, o->w, o->h, o->cx0, o->cy0, o->ox, o->oy, r[0], r[1], r[2], r[3], nobj, stale };
+    fwrite("SHT4", 1, 4, f);
     for (int i = 0; i < 14; i++) put(f, head[i], 4);
     for (int i = 0; i < nobj; i++) {
         const map_obj *m = &obj[i];
@@ -508,5 +511,15 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     fwrite(opaque, 1, (size_t)n, f);
     uint32_t t = mptr(0xFF0004);                 /* the game's own 64x64 table of base lines */
     for (uint32_t k = 0; k < 64 * 64; k++) put(f, ms16(t + k * 2), 2);
+    for (int k = 0; k < n * 8; k++) {            /* the drawn cells' pixels, a byte for each row, bit 7 on the left */
+        uint16_t e = o->cells[k / 8];
+        int row = k % 8, bits = 0;
+        for (int x = 0; x < 8 && e != NONE; x++) {
+            int px = e & 0x0800 ? 7 - x : x, py = e & 0x1000 ? 7 - row : row;
+            uint8_t b = g_vram[(e & 0x7FF) * 32 + py * 4 + px / 2];
+            if (px & 1 ? b & 15 : b >> 4) bits |= 0x80 >> x;
+        }
+        put(f, bits, 1);
+    }
     fclose(f);
 }

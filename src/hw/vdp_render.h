@@ -24,6 +24,12 @@ typedef struct {
     const uint16_t *cells;
     int cx0, cy0, w, h;
     int ox, oy;
+    /* Stereo, plane A only: the height above the ground of each cell's top
+     * pixel row, parallel to cells, and 1 in slope where it falls by one for
+     * each row further down in the cell (never below 0). NULL = no heights,
+     * no slopes. */
+    const int16_t *z;
+    const uint8_t *slope;
 } vdp_world_plane;
 
 /* HD replacement art for one 8x8 pattern: (8*scale)^2 ARGB texels.
@@ -47,17 +53,21 @@ typedef struct {
 /* Stereo output: when set, two more pictures are composed after the ordinary frame, one per
  * eye, at `scale` times the size: (n - 2 * crop) * scale wide, VDP_H * scale high, where n is
  * the rendered width (ext_left + display width + ext_right). line_disp[VDP_H] is the disparity
- * of every layer's pixels on each line (sub-pixels, positive = behind the screen). The ordinary
- * frame is unchanged. A request that breaks a limit below, or has a NULL pointer, is skipped
+ * of the pixels on each line (sub-pixels, positive = behind the screen). With row_disp, plane A
+ * has a disparity for each pixel instead: a pixel on line y with height zz (vdp_world_plane.z, else
+ * 0) gets that of row y + zz, clamped to row0 .. row0 + rows - 1, and the Window plane gets 0. The
+ * ordinary frame is unchanged. A request that breaks a limit below, or has a NULL pointer, is skipped
  * without notice: fb keeps its old contents. crop must cover the largest shift
  * (stereo_margin_px), or the backdrop shows at the picture's edges. */
 typedef struct {
     int scale;                  /* 1..4; must equal hd->scale when HD composition is active */
     int crop;                   /* game pixels dropped from each side, 0 or more, less than n / 2 */
-    const int16_t *line_disp;   /* VDP_H entries */
+    const int16_t *line_disp;   /* VDP_H entries: the ground, and everything without a depth of its own */
+    const int16_t *row_disp;    /* the ground's disparity on rows row0 .. row0 + rows - 1, or NULL */
+    int row0, rows;             /* rows is at least 1 with row_disp */
     uint32_t *fb[2];            /* left, right; XRGB */
     int pitch;                  /* in pixels, at least (n - 2 * crop) * scale */
-    uint32_t bare;              /* tests: the colour for sub-pixels no layer reaches; 0 = the backdrop, as usual */
+    uint32_t bare;              /* tests: the colour for sub-pixels beyond the rendered columns; 0 = the backdrop, as usual */
 } vdp_stereo;
 
 typedef struct {

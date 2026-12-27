@@ -55,7 +55,7 @@ class Dump:
         with open(path, "rb") as f:
             data = f.read()
         head = HEAD.unpack_from(data)
-        if head[0] != b"SHT3":
+        if head[0] != b"SHT4":
             raise ValueError(f"{path}: not a heights dump")
         (self.frame, self.desert, self.w, self.h, self.cx0, self.cy0, self.ox, self.oy,
          self.wy0, self.wx0, self.wy1, self.wx1, nobj, self.stale) = head[1:]
@@ -82,6 +82,7 @@ class Dump:
         self.slope = take("B", n)
         self.opaque = take("B", n)
         self.table = take("h", 64 * 64)   # the game's own base lines, 0 = none
+        self.shape = take("B", 8 * n)     # which pixels the plane's cells have: a byte for each row, bit 7 on the left
         if at != len(data):
             raise ValueError(f"{path}: {len(data)} bytes, expected {at}")
 

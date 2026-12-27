@@ -3,11 +3,13 @@
  * that file's layer buffers and sampling helpers while they stay private.
  *
  * For each eye, every line of the three layer buffers is moved by its
- * disparity at sub-pixel scale, and the layers are then combined in the game's
- * own priority order: disparity never decides which layer wins. The ordinary
- * frame and the HD frame are neither read nor changed.
+ * disparity at sub-pixel scale (plane A pixel by pixel, when its heights are
+ * known), and the layers are then combined in the game's own priority order:
+ * disparity never decides which layer wins. The ordinary frame and the HD
+ * frame are neither read nor changed.
  */
 #include "stereo_warp.h"
+#include "stereo_depth.h"
 
 /* No HD pack is larger (hdpack.c), and stereo without a pack uses 4. Bounds
  * the per-line scratch, which lives on the stack of the composing thread. */
@@ -54,6 +56,70 @@ static uint32_t stereo_flat(const stereo_job *J, uint32_t vs, uint32_t va, uint3
     return level < 0 ? J->pal_s[idx] : level > 0 ? J->pal_h[idx] : J->pal[idx];
 }
 
+/* While plane A is drawn: the height of each of its pixels on this line. */
+static void stereo_heights(int16_t *out, int line, const vdp_world_plane *w, int x0, int n)
+{
+    memset(out, 0, (size_t)n * sizeof *out);
+    if (!w || !w->z) return;
+    int wy = line + w->oy, j = (wy >> 3) - w->cy0;
+    if (j < 0 || j >= w->h) return;
+    for (int i = 0; i < n; i++) {
+        int k = ((x0 + i + w->ox) >> 3) - w->cx0;
+        if (k < 0 || k >= w->w) continue;
+        int c = j * w->w + k, z = w->z[c] - (w->slope && w->slope[c] ? wy & 7 : 0);
+        if (z > 0) out[i] = (int16_t)z;
+    }
+}
+
+/* 1 if a layer pixel shows anything: its own colour, or any texel of its art. */
+static int stereo_shows(const vdp_hd *hd, uint32_t v, int S)
+{
+    const vdp_hd_tile *t = v & LR_TILED ? hd->tile[LR_TILE(v)] : NULL;
+    if (!t) return LR_IDX(v) != 0;
+    const uint32_t *px = t->rgba + (((v >> LR_PYS) & 7) * 8 * S + ((v >> LR_PXS) & 7)) * S;
+    for (int y = 0; y < S; y++, px += 8 * S)
+        for (int x = 0; x < S; x++)
+            if (px[x] >> 24 >= 128) return 1;       /* as in hd_get */
+    return 0;
+}
+
+/* The map of a plane A line whose pixels have different depths. */
+static void stereo_map_heights(const stereo_job *J, int line, int eye, int32_t *map)
+{
+    const vdp_stereo *st = J->st;
+    int16_t disp[VDP_MAX_W];
+    uint8_t present[VDP_MAX_W];
+    for (int i = 0; i < J->n; i++) {
+        int h = fheight[line][i], r = line + h - st->row0;
+        disp[i] = h == H_SCREEN ? 0 : st->row_disp[r < 0 ? 0 : r >= st->rows ? st->rows - 1 : r];
+        /* a near pixel with nothing in it must not hide a far one */
+        present[i] = (uint8_t)stereo_shows(J->hd, fa[line][i], st->scale);
+    }
+    stereo_map_line(disp, present, J->n, st->scale, eye, st->crop, J->out_n, map);
+    if (!J->sh || !cur_hd) return;
+    /* With art, a pixel that shows nothing still has a say in the shadows (by
+     * its priority, and by which of the two shadow colours is used): it keeps
+     * that where nothing else of plane A is. */
+    int32_t rest[VDP_MAX_W * STEREO_MAX_SCALE];
+    for (int i = 0; i < J->n; i++) present[i] = !present[i] && fa[line][i];
+    stereo_map_line(disp, present, J->n, st->scale, eye, st->crop, J->out_n, rest);
+    for (int X = 0; X < J->out_n; X++)
+        if (map[X] < 0) map[X] = rest[X];
+}
+
+/* Tests: mark the sub-pixels for which no column was rendered. A place where
+ * the layers are empty, or a gap between two depths, is the backdrop. */
+static void stereo_mark_bare_line(const stereo_job *J, int line, int eye, int32_t (*map)[VDP_MAX_W * STEREO_MAX_SCALE])
+{
+    int from = J->st->crop * J->st->scale - stereo_eye_shift(J->st->line_disp[line], eye);
+    for (int X = 0; X < J->out_n; X++) {
+        if (X + from >= 0 && X + from < J->n * J->st->scale) continue;
+        if (map[0][X] >= 0 || map[1][X] >= 0 || map[2][X] >= 0) continue;
+        for (int y = 0; y < J->st->scale; y++)
+            J->st->fb[eye][((size_t)line * J->st->scale + y) * J->st->pitch + X] = J->st->bare;
+    }
+}
+
 static void compose_stereo_line(const stereo_job *J, int line, int eye)
 {
     const vdp_hd *hd = J->hd;
@@ -64,6 +130,7 @@ static void compose_stereo_line(const stereo_job *J, int line, int eye)
     uint8_t present[VDP_MAX_W];
     for (int i = 0; i < J->n; i++) disp[i] = J->st->line_disp[line];
     for (int k = 0; k < 3; k++) {
+        if (k == 1 && J->st->row_disp) { stereo_map_heights(J, line, eye, map[k]); continue; }
         for (int i = 0; i < J->n; i++) present[i] = src[k][i] != 0;
         stereo_map_line(disp, present, J->n, S, eye, J->st->crop, J->out_n, map[k]);
     }
@@ -89,7 +156,6 @@ static void compose_stereo_line(const stereo_job *J, int line, int eye)
                 any |= v[k] & LR_TILED && hd->tile[LR_TILE(v[k])];
             }
             flat = stereo_flat(J, v[0], v[1], v[2], &lvl);
-            if (J->st->bare && at[0] < 0 && at[1] < 0 && at[2] < 0) flat = J->st->bare;
             nl = 0;
             if (any) {
                 /* as in compose_hd_lines: drop the operator, then line up the
@@ -117,6 +183,7 @@ static void compose_stereo_line(const stereo_job *J, int line, int eye)
             dst[(size_t)y * J->st->pitch + X] = c;
         }
     }
+    if (J->st->bare) stereo_mark_bare_line(J, line, eye, map);
 }
 
 static void compose_stereo_lines(void *ctx, int l0, int l1)
@@ -141,6 +208,7 @@ static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal,
     if (!st || !st->fb[0] || !st->fb[1] || !st->line_disp) return;
     /* skip the frame rather than read or write out of bounds */
     if (st->scale < 1 || st->scale > STEREO_MAX_SCALE || (cur_hd && cur_hd->scale != st->scale)) return;
+    if (st->row_disp && st->rows < 1) return;
     if (st->crop < 0 || st->crop >= n - st->crop) return;
     stereo_job job = { st, cur_hd ? cur_hd : &stereo_no_pack, n, (n - 2 * st->crop) * st->scale,
                        pal, pal_s, pal_h, bgi, sh };

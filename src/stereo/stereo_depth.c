@@ -12,16 +12,21 @@ int stereo_range(const stereo_params *p)
     return (p->width_px * p->scale * strength + 500) / 1000;
 }
 
-int stereo_ground_disp(const stereo_params *p, int line)
+int stereo_row_disp(const stereo_params *p, int row)
 {
     const int last = STEREO_LINES - 1;
     int converge = clamp(p->converge, 0, 100);
-    line = clamp(line, 0, last);
-    /* range * ((last - line) / last - converge / 100), over one divisor */
-    int num = stereo_range(p) * ((last - line) * 100 - converge * last);
+    row = clamp(row, STEREO_ROW_MIN, STEREO_ROW_MAX);
+    /* range * ((last - row) / last - converge / 100), over one divisor */
+    int num = stereo_range(p) * ((last - row) * 100 - converge * last);
     int den = last * 100;
     /* round half away from zero, so both signs of depth round alike */
     return num < 0 ? -((-num + den / 2) / den) : (num + den / 2) / den;
+}
+
+int stereo_ground_disp(const stereo_params *p, int line)
+{
+    return stereo_row_disp(p, clamp(line, 0, STEREO_LINES - 1));
 }
 
 int stereo_eye_shift(int d, int eye)
@@ -32,8 +37,8 @@ int stereo_eye_shift(int d, int eye)
 int stereo_margin_px(const stereo_params *p)
 {
     int most = 0;
-    for (int line = 0; line < STEREO_LINES; line++) {
-        int d = stereo_ground_disp(p, line);
+    for (int row = STEREO_ROW_MIN; row <= STEREO_ROW_MAX; row++) {
+        int d = stereo_row_disp(p, row);
         for (int eye = 0; eye < 2; eye++) {
             int s = stereo_eye_shift(d, eye);
             if (s < 0)
@@ -59,4 +64,10 @@ void stereo_line_table(const stereo_params *p, int16_t out[STEREO_LINES])
 {
     for (int line = 0; line < STEREO_LINES; line++)
         out[line] = (int16_t)stereo_ground_disp(p, line);
+}
+
+void stereo_row_table(const stereo_params *p, int16_t out[STEREO_ROWS])
+{
+    for (int i = 0; i < STEREO_ROWS; i++)
+        out[i] = (int16_t)stereo_row_disp(p, STEREO_ROW_MIN + i);
 }

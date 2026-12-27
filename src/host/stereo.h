@@ -29,8 +29,13 @@ int  stereo_crop(void);                  /* of that extension, the game pixels p
  * NULL when it gets no eye pictures. Decides what stereo_live() says. */
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale);
 
-/* Tests (--shot-every): from now on, sub-pixels of the eye pictures that no
- * layer reaches get STEREO_BARE instead of the backdrop, which can look like
+/* For a frame with eye pictures: give plane A, as the game's ws_world() filled
+ * it for this frame, the heights of its cells (the game's ws_heights, may be
+ * NULL). Without them it lies on the ground. They stay valid until the next call. */
+void stereo_add_heights(vdp_world_plane *a, int (*heights)(const vdp_world_plane *, int16_t *, uint8_t *));
+
+/* Tests (--shot-every): from now on, sub-pixels of the eye pictures beyond the
+ * rendered columns get STEREO_BARE instead of the backdrop, which can look like
  * the ground. The console can't make that colour; tools/stereo_check.py looks
  * for it. */
 #define STEREO_BARE 0xFFFF01FEu

@@ -248,6 +248,7 @@ static void render_picture(int play, int again)
         ropts.world[0] = &wp[0];
         ropts.world[1] = &wp[1];
         ropts.wide_sprites = 1;
+        if (ropts.stereo) stereo_add_heights(&wp[0], game->ws_heights);
     }
     ropts.hd = NULL;
     hd_on = 0;

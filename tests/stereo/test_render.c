@@ -117,6 +117,12 @@ static eyes eyes_new(int n, int crop, int scale)
     return e;
 }
 
+static vdp_stereo request(const eyes *e, int crop, int scale, const int16_t *disp)
+{
+    return (vdp_stereo){ .scale = scale, .crop = crop, .line_disp = disp,
+                         .fb = { e->fb[0], e->fb[1] }, .pitch = e->pitch };
+}
+
 static void eyes_free(eyes *e) { free(e->fb[0]); free(e->fb[1]); }
 
 static int eyes_untouched(const eyes *e)
@@ -170,6 +176,19 @@ static void split(void (*fn)(void *ctx, int l0, int l1), void *ctx, int n)
     }
 }
 
+/* With heights: a row table whose rows on screen are the lines' own disparities,
+ * as the host's is, and other values around them. */
+#define ROW0 (-20)
+#define ROWS (VDP_H + 50)
+static int rows_on;
+static void add_rows(vdp_stereo *st, const int16_t *disp)
+{
+    static int16_t t[ROWS];
+    for (int r = 0; r < ROWS; r++) t[r] = (int16_t)(r % 7);
+    memcpy(t - ROW0, disp, VDP_H * sizeof *t);
+    st->row_disp = t; st->row0 = ROW0; st->rows = ROWS;
+}
+
 /* Planes in world coordinates for run_plain, as the host's wide views use; NULL = from VRAM. */
 static const vdp_world_plane *worlds[2];
 
@@ -188,7 +207,9 @@ static void run_plain(int ext, int crop, int scale, const int16_t *disp,
     vdp_render(ref, VDP_MAX_W, &o);
 
     eyes e = eyes_new(n, crop, scale);
-    vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, bare };
+    vdp_stereo st = request(&e, crop, scale, disp);
+    st.bare = bare;
+    if (rows_on) add_rows(&st, disp);
     o.stereo = &st;
     o.parallel = parallel;
     memset(low, 0, sizeof low);
@@ -218,7 +239,7 @@ static void test_ordinary_frame(void)
     int16_t disp[VDP_H];
     flat_table(disp, 9);
     eyes e = eyes_new(320 + 2 * EXT, 4, 4);
-    vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+    vdp_stereo st = request(&e, 4, 4, disp);
     o.stereo = &st;
     vdp_render(low, VDP_MAX_W, &o);
     CHECK(!memcmp(low, first, sizeof low));
@@ -301,8 +322,12 @@ static void test_world_planes(void)
     put_sprite(0, -115, 40, 4, 4, entry(1, 1, 1, 0), 1);
     put_sprite(1, 400, 60, 4, 4, entry(2, 2, 1, 0), 2);
     /* the view is 70 cells wide and 28 high, so the buffers end inside it */
-    const vdp_world_plane a = { cells[0], 100, 50, CW, CH, 100 * 8 + WIDE - 11, 50 * 8 - 13 };
-    const vdp_world_plane b = { cells[1], 100, 50, CW, CH, 100 * 8 + WIDE + 21, 50 * 8 + 6 };
+    static int16_t z[CW * CH];                          /* all 0: on the ground */
+    static uint8_t slope[CW * CH];
+    vdp_world_plane a = { .cells = cells[0], .cx0 = 100, .cy0 = 50, .w = CW, .h = CH,
+                                .ox = 100 * 8 + WIDE - 11, .oy = 50 * 8 - 13 };
+    const vdp_world_plane b = { .cells = cells[1], .cx0 = 100, .cy0 = 50, .w = CW, .h = CH,
+                                .ox = 100 * 8 + WIDE + 21, .oy = 50 * 8 + 6 };
 
     vdp_render_opts o = { 0 };
     o.ext_left = o.ext_right = WIDE;
@@ -312,6 +337,18 @@ static void test_world_planes(void)
     run_plain(WIDE, 0, 4, (const int16_t[VDP_H]){ 0 }, NULL, __LINE__);
     run_plain(WIDE, 4, 4, disp, NULL, __LINE__);
     run_plain(WIDE, 4, 2, disp, split, __LINE__);
+    /* a row table without heights, or with nothing above the ground, changes nothing */
+    rows_on = 1;
+    run_plain(WIDE, 4, 4, disp, NULL, __LINE__);
+    a.z = z;
+    run_plain(WIDE, 4, 4, disp, NULL, __LINE__);
+    memset(slope, 1, sizeof slope);                     /* a wall never goes below the ground */
+    a.slope = slope;
+    run_plain(WIDE, 4, 2, disp, split, __LINE__);
+    g_vreg[12] |= 0x08;                                 /* shadow and highlight */
+    run_plain(WIDE, 4, 4, disp, NULL, __LINE__);
+    g_vreg[12] &= (uint8_t)~0x08;
+    rows_on = 0;
     worlds[0] = worlds[1] = NULL;
     /* near both edges it was the world buffers (or their end) that showed, not VRAM */
     int left = 0, right = 0;
@@ -355,7 +392,7 @@ static void test_priority(void)
         put16(PLANE_B + (uint32_t)(cell * 64 + cell + 1) * 2, entry(3, idx[B] >> 4, pb, 0));
 
         eyes e = eyes_new(320, crop, scale);
-        vdp_stereo st = { scale, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+        vdp_stereo st = request(&e, crop, scale, disp);
         vdp_render_opts o = { 0 };
         o.stereo = &st;
         vdp_render(low, VDP_MAX_W, &o);
@@ -383,7 +420,7 @@ static void test_display_off(void)
         busy_scene(shadow);
         g_vreg[1] = 0;
         eyes e = eyes_new(320, 4, 4);
-        vdp_stereo st = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+        vdp_stereo st = request(&e, 4, 4, disp);
         vdp_render_opts o = { 0 };
         o.stereo = &st;
         vdp_render(low, VDP_MAX_W, &o);
@@ -435,12 +472,13 @@ static void test_hd_pack(void)
             memset(ref, 0, sizeof ref);
             vdp_render(ref, VDP_MAX_W, &o);
             memcpy(ref_hd, pack.fb, hd_bytes);
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 5; i++) {          /* the last with a row table, nothing being high */
                 int crop = i ? 6 : 0;
                 if (i < 3) flat_table(disp, ds[i]);
                 else for (int l = 0; l < VDP_H; l++) disp[l] = (int16_t)(l % 21 - 10);
                 eyes e = eyes_new(n, crop, S);
-                vdp_stereo st = { S, crop, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+                vdp_stereo st = request(&e, crop, S, disp);
+                if (i == 4) add_rows(&st, disp);
                 o.stereo = &st;
                 memset(low, 0, sizeof low);
                 vdp_render(low, VDP_MAX_W, &o);
@@ -454,7 +492,7 @@ static void test_hd_pack(void)
             uint32_t *keep = pack.fb;
             pack.fb = NULL;
             eyes e = eyes_new(n, 6, S);
-            vdp_stereo st = { S, 6, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+            vdp_stereo st = request(&e, 6, S, disp);
             o.stereo = &st;
             vdp_render(low, VDP_MAX_W, &o);
             source src = { low, VDP_MAX_W, S, n, S };
@@ -472,7 +510,7 @@ static void test_refused(void)
     busy_scene(0);
     make_pack(2);
     eyes e = eyes_new(320, 4, 4);
-    const vdp_stereo good = { 4, 4, disp, { e.fb[0], e.fb[1] }, e.pitch, 0 };
+    const vdp_stereo good = request(&e, 4, 4, disp);
     vdp_stereo st = good;
     vdp_render_opts o = { 0 };
     o.stereo = &st;
@@ -495,6 +533,10 @@ static void test_refused(void)
     st = good; st.pitch = e.w - 1;                  /* rows would overlap */
     vdp_render(low, VDP_MAX_W, &o);
     CHECK(eyes_untouched(&e));
+    static const int16_t row = 0;                   /* a row table without rows */
+    st = good; st.row_disp = &row;
+    vdp_render(low, VDP_MAX_W, &o);
+    CHECK(eyes_untouched(&e));
     st = good; st.line_disp = NULL;
     vdp_render(low, VDP_MAX_W, &o);
     CHECK(eyes_untouched(&e));
@@ -509,6 +551,418 @@ static void test_refused(void)
     eyes_free(&e);
 }
 
+/* ---------------- heights ---------------- */
+
+/* A scene the test can work out by itself: planes A and B in world cells
+ * (plane A with heights), a window over the left columns, and 1x1 sprites. */
+enum { HW = 46, HH = 30, HN = 320 + 2 * EXT, HWIN = 48, HCROP = 14 };
+static struct {
+    uint16_t cells[2][HW * HH];
+    int16_t z[HW * HH];
+    uint8_t slope[HW * HH];
+    vdp_world_plane plane[2];
+} world;
+
+static void empty_world(void)
+{
+    memset(world.cells, 0xFF, sizeof world.cells);
+    memset(world.z, 0, sizeof world.z);
+    memset(world.slope, 0, sizeof world.slope);
+    for (int p = 0; p < 2; p++)
+        world.plane[p] = (vdp_world_plane){ .cells = world.cells[p], .cx0 = -2, .w = HW, .h = HH };
+    world.plane[0].z = world.z;
+    world.plane[0].slope = world.slope;
+}
+
+/* The layer pixel of entry ent at (px, py) of the cell on screen: bit 7
+ * priority, bits 4 to 5 palette, bits 0 to 3 colour; 0 = transparent. */
+static int cell_px(int ent, int px, int py)
+{
+    if (ent & 0x0800) px = 7 - px;
+    if (ent & 0x1000) py = 7 - py;
+    int b = g_vram[(ent & 0x7FF) * 32 + py * 4 + px / 2], idx = px & 1 ? b & 15 : b >> 4;
+    return idx ? (ent & 0x8000) >> 8 | ((ent >> 13) & 3) << 4 | idx : 0;
+}
+
+/* One line of the layers S, A, B, and the disparity of each pixel of A. */
+static int want_px[3][HN];
+static int want_disp[3][HN];
+
+static void want_layers(int line, const vdp_stereo *st)
+{
+    memset(want_px, 0, sizeof want_px);
+    for (int k = 1; k < 3; k++) {
+        const vdp_world_plane *w = &world.plane[k - 1];
+        for (int i = 0; i < HN; i++) {
+            int wx = i - EXT + w->ox + 8 * 64, wy = line + w->oy + 8 * 64;     /* no negative division */
+            int cx = wx / 8 - 64 - w->cx0, cy = wy / 8 - 64 - w->cy0, zz = 0;
+            want_disp[k][i] = st->line_disp[line];
+            if (cx >= 0 && cx < w->w && cy >= 0 && cy < w->h) {
+                int c = cy * w->w + cx;
+                if (w->cells[c] != 0xFFFF) want_px[k][i] = cell_px(w->cells[c], wx % 8, wy % 8);
+                if (w->z) zz = w->slope && w->slope[c] ? w->z[c] - wy % 8 : w->z[c];
+            }
+            if (k == 2 || !st->row_disp) continue;
+            int r = line + (zz > 0 ? zz : 0) - st->row0;
+            want_disp[k][i] = st->row_disp[r < 0 ? 0 : r >= st->rows ? st->rows - 1 : r];
+            int x = i - EXT;
+            if ((g_vreg[17] & 0x1F) && x >= 0 && x < HWIN) {
+                uint32_t a = PLANE_A + (uint32_t)(line / 8 * 64 + x / 8) * 2;
+                want_px[k][i] = cell_px(g_vram[a] << 8 | g_vram[a + 1], x % 8, line % 8);
+                want_disp[k][i] = 0;
+            }
+        }
+    }
+    for (int k = 79; k >= 0; k--) {             /* the first sprite is on top */
+        const uint8_t *e = g_vram + SPRITES + k * 8;
+        int y = line - ((e[0] << 8 | e[1]) - 128), x = (e[6] << 8 | e[7]) - 128 + EXT;
+        for (int px = 0; px < 8 && y >= 0 && y < 8; px++) {
+            int v = cell_px(e[4] << 8 | e[5], px, y);
+            if (v && x + px >= 0 && x + px < HN) want_px[0][x + px] = v;
+        }
+    }
+    for (int i = 0; i < HN; i++) want_disp[0][i] = st->line_disp[line];
+}
+
+/* The colour both rules give: the nearest pixel within a layer, the game's priority between layers. */
+static uint32_t want_at(const vdp_stereo *st, int eye, int X)
+{
+    int px[3] = { 0 }, S = st->scale, inside = X / S + st->crop;
+    for (int k = 0; k < 3; k++) {
+        int best = 1 << 20;
+        for (int i = inside - HCROP; i <= inside + HCROP; i++) {
+            if (i < 0 || i >= HN || !want_px[k][i] || want_disp[k][i] > best) continue;
+            int at = (i - st->crop) * S + stereo_eye_shift(want_disp[k][i], eye);
+            if (X < at || X >= at + S) continue;
+            best = want_disp[k][i];
+            px[k] = want_px[k][i];
+        }
+    }
+    for (int pri = 0x80; pri >= 0; pri -= 0x80)
+        for (int k = 0; k < 3; k++)
+            if (px[k] && (px[k] & 0x80) == pri) return vdp_color(g_cram[px[k] & 0x3F]);
+    return vdp_color(g_cram[BACK]);
+}
+
+/* Render the world with stereo; the ordinary frame must not notice. */
+static eyes render_world(vdp_stereo *st, int scale, const vdp_hd *hd)
+{
+    static uint32_t ref[VDP_MAX_W * VDP_H];
+    vdp_render_opts o = { .ext_left = EXT, .ext_right = EXT, .wide_sprites = 1, .hd = hd,
+                          .world = { &world.plane[0], &world.plane[1] } };
+    vdp_render(ref, VDP_MAX_W, &o);
+    vdp_stereo ask = *st;
+    eyes e = eyes_new(HN, HCROP, scale);
+    *st = request(&e, HCROP, scale, ask.line_disp);
+    st->row_disp = ask.row_disp; st->row0 = ask.row0; st->rows = ask.rows; st->bare = ask.bare;
+    o.stereo = st;
+    vdp_render(low, VDP_MAX_W, &o);
+    for (int y = 0; y < VDP_H; y++) CHECK(!memcmp(low + y * VDP_MAX_W, ref + y * VDP_MAX_W, HN * sizeof *low));
+    return e;
+}
+
+static uint32_t eye_at(const eyes *e, int eye, int X, int Y) { return e->fb[eye][(size_t)Y * (size_t)e->pitch + (size_t)X]; }
+
+static void check_world(const eyes *e, const vdp_stereo *st, int at)
+{
+    for (int line = 0; line < VDP_H; line++) {
+        want_layers(line, st);
+        for (int eye = 0; eye < 2; eye++)
+            for (int X = 0; X < e->w; X++) {
+                uint32_t want = want_at(st, eye, X);
+                for (int y = 0; y < st->scale; y++) {
+                    uint32_t have = eye_at(e, eye, X, line * st->scale + y);
+                    if (have == want) continue;
+                    fprintf(stderr, "line %d: eye %d at (%d, %d) is %08x, want %08x (scale %d)\n",
+                            at, eye, X, line * st->scale + y, (unsigned)have, (unsigned)want, st->scale);
+                    exit(1);
+                }
+            }
+    }
+}
+
+/* The host's tables, for a picture where the shifts stay within HCROP. */
+static int16_t ground[STEREO_LINES], rows[STEREO_ROWS];
+static vdp_stereo tilted(int scale, int converge)
+{
+    stereo_params p = { 320, scale, STEREO_STRENGTH_MAX, converge };
+    stereo_line_table(&p, ground);
+    stereo_row_table(&p, rows);
+    CHECK(stereo_margin_px(&p) <= HCROP);
+    return (vdp_stereo){ .line_disp = ground, .row_disp = rows, .row0 = STEREO_ROW_MIN, .rows = STEREO_ROWS };
+}
+
+/* Noise in every cell: levels, walls, wrong heights, and all kinds of overlap. */
+static void busy_world(int window)
+{
+    static const int odd[] = { 1, 7, 224, 230, 32767, -1, -32768 };
+    busy_scene(0);
+    empty_world();
+    world.plane[0].ox = 5; world.plane[0].oy = 3;
+    world.plane[1].ox = -9; world.plane[1].oy = 6;
+    for (int c = 0; c < HW * HH; c++) {
+        if (rnd(3)) world.cells[0][c] = (uint16_t)entry(1 + rnd(TILES), rnd(4), rnd(2), rnd(4));
+        if (rnd(8)) world.cells[1][c] = (uint16_t)entry(1 + rnd(TILES), rnd(4), rnd(3) == 0, rnd(4));
+        world.z[c] = (int16_t)(rnd(3) ? rnd(120) : rnd(3) ? 0 : odd[rnd(7)]);
+        world.slope[c] = (uint8_t)rnd(2);
+    }
+    for (int k = 0; k < 80; k++)
+        put_sprite(k, rnd(350) - 20, rnd(230) - 8, 1, 1, entry(1 + rnd(TILES), rnd(4), rnd(2), rnd(4)), k < 79 ? k + 1 : 0);
+    if (window) { g_vreg[3] = PLANE_A >> 10; g_vreg[17] = HWIN / 16; }
+}
+
+static void test_heights(void)
+{
+    static const int16_t few[] = { 9, -4, 17, 2, -11 };
+    for (int S = 1; S <= 4; S++)
+        for (int converge = 0; converge <= 100; converge += 50) {
+            busy_world(S & 1);
+            vdp_stereo st = tilted(S, converge);
+            eyes e = render_world(&st, S, NULL);
+            check_world(&e, &st, __LINE__);
+            eyes_free(&e);
+        }
+    /* a table that ends inside the picture: the nearest row counts */
+    busy_world(1);
+    vdp_stereo st = tilted(4, 0);
+    st.row_disp = few; st.row0 = 100; st.rows = 5;
+    eyes e = render_world(&st, 4, NULL);
+    check_world(&e, &st, __LINE__);
+    eyes_free(&e);
+    /* no heights, or no slopes */
+    world.plane[0].slope = NULL;
+    st = tilted(4, 50);
+    e = render_world(&st, 4, NULL);
+    check_world(&e, &st, __LINE__);
+    eyes_free(&e);
+    world.plane[0].z = NULL;
+    e = render_world(&st, 4, NULL);
+    check_world(&e, &st, __LINE__);
+    eyes_free(&e);
+    /* no row table: everything on the ground, as if there were no heights */
+    busy_world(0);
+    st = tilted(4, 50);
+    st.row_disp = NULL;
+    e = render_world(&st, 4, NULL);
+    check_world(&e, &st, __LINE__);
+    eyes_free(&e);
+}
+
+/* Where the run of colour c starts and ends on a line of an eye; -1, -1 = nowhere. */
+static void run_of(const eyes *e, int eye, int Y, uint32_t c, int *x0, int *x1)
+{
+    *x0 = *x1 = -1;
+    for (int X = 0; X < e->w; X++)
+        if (eye_at(e, eye, X, Y) == c) { if (*x0 < 0) *x0 = X; *x1 = X + 1; }
+}
+
+/* A building of three columns of cells: a roof 40 above the ground, over a
+ * wall of three cells. Absolute positions, worked out by hand. */
+static void test_building(void)
+{
+    enum { S = 4, X0 = 160, TOP = 80 };
+    clear_scene();
+    empty_world();
+    solid_tile(1, 5); solid_tile(2, 6); solid_tile(3, 7);
+    for (int c = 0; c < HW * HH; c++) world.cells[1][c] = (uint16_t)entry(3, 0, 0, 0);
+    for (int j = 0; j < 5; j++)
+        for (int i = 0; i < 3; i++) {
+            int c = (TOP / 8 + j) * HW + X0 / 8 + 2 + i;
+            world.cells[0][c] = (uint16_t)entry(j < 2 ? 1 : 2, 0, 0, 0);
+            world.z[c] = (int16_t)(j < 2 ? 24 : 24 - (j - 2) * 8);
+            world.slope[c] = j >= 2;
+        }
+    /* the sprite table is empty: one sprite of pattern 0, off the screen */
+    vdp_stereo st = tilted(S, 0);
+    eyes e = render_world(&st, S, NULL);
+    uint32_t roof = vdp_color(g_cram[5]), wall = vdp_color(g_cram[6]), floor = vdp_color(g_cram[7]);
+    const stereo_params p = { 320, S, STEREO_STRENGTH_MAX, 0 };
+    int moved = 0;
+    for (int Y = 0; Y < e.h; Y++) {
+        int line = Y / S, row = line < TOP + 16 ? line + 24 : TOP + 40;     /* the wall stands on row 120 */
+        int d = stereo_row_disp(&p, row), at[2][2];
+        for (int eye = 0; eye < 2; eye++) {
+            run_of(&e, eye, Y, line < TOP + 16 ? roof : wall, &at[eye][0], &at[eye][1]);
+            if (line < TOP || line >= TOP + 40) { CHECK(at[eye][0] < 0); continue; }
+            CHECK(at[eye][0] == (X0 + EXT - HCROP) * S + stereo_eye_shift(d, eye));
+            CHECK(at[eye][1] == at[eye][0] + 24 * S);
+            CHECK(eye_at(&e, eye, at[eye][0] - 1, Y) == floor && eye_at(&e, eye, at[eye][1], Y) == floor);
+        }
+        if (line >= TOP && line < TOP + 40) {
+            CHECK(at[1][0] - at[0][0] == d);
+            moved += d != stereo_ground_disp(&p, line);
+        }
+    }
+    CHECK(moved > 30 * S);              /* off the ground nearly down to its foot */
+    eyes_free(&e);
+}
+
+/* Within plane A the nearer pixel wins, and one that shows nothing hides nothing. */
+static void test_holes(void)
+{
+    enum { S = 4, CX = 20, LINE = 104 };
+    for (int hole = 0; hole < 2; hole++) {
+        clear_scene();
+        empty_world();
+        solid_tile(1, 5);
+        solid_tile(2, 6);
+        if (hole) for (int y = 0; y < 8; y++) g_vram[2 * 32 + y * 4] = 0;    /* its left two pixels are empty */
+        int c = LINE / 8 * HW + CX + 2;
+        world.cells[0][c] = (uint16_t)entry(1, 0, 0, 0);        /* on the ground */
+        world.cells[0][c + 1] = (uint16_t)entry(2, 0, 0, 0);    /* high, so nearer: moves left in the right eye */
+        world.z[c + 1] = 60;
+        vdp_stereo st = tilted(S, 0);
+        eyes e = render_world(&st, S, NULL);
+        const stereo_params p = { 320, S, STEREO_STRENGTH_MAX, 0 };
+        int far = stereo_eye_shift(stereo_row_disp(&p, LINE), 1), near = stereo_eye_shift(stereo_row_disp(&p, LINE + 60), 1);
+        int start = (CX * 8 + EXT - HCROP) * S, x0, x1;
+        CHECK(far - near >= 4);
+        run_of(&e, 1, LINE * S, vdp_color(g_cram[5]), &x0, &x1);
+        CHECK(x0 == start + far && x1 == start + 32 + (hole ? far : near));
+        run_of(&e, 1, LINE * S, vdp_color(g_cram[6]), &x0, &x1);
+        CHECK(x0 == start + 32 + near + (hole ? 8 : 0) && x1 == start + 64 + near);
+        eyes_free(&e);
+    }
+}
+
+/* Disparity never decides between layers: a high plane A that is nearer than
+ * the ground stays under a high-priority plane B and a high-priority sprite. */
+static void test_near_but_below(void)
+{
+    enum { S = 4, CX = 20, LINE = 104 };
+    clear_scene();
+    empty_world();
+    for (int t = 1; t <= 3; t++) solid_tile(t, 4 + t);
+    int c = LINE / 8 * HW + CX + 2;
+    for (int i = -3; i < 12; i++) { world.cells[0][c + i] = (uint16_t)entry(1, 0, 0, 0); world.z[c + i] = 60; }
+    world.cells[1][c] = (uint16_t)entry(2, 0, 1, 0);
+    put_sprite(0, (CX + 6) * 8, LINE, 1, 1, entry(3, 0, 1, 0), 0);
+    vdp_stereo st = tilted(S, 0);
+    CHECK(rows[LINE + 60 - STEREO_ROW_MIN] < ground[LINE]);
+    eyes e = render_world(&st, S, NULL);
+    for (int eye = 0; eye < 2; eye++)
+        for (int k = 0; k < 2; k++) {           /* the plane B cell, then the sprite: whole, at the ground's depth */
+            int x0, x1, at = ((CX + k * 6) * 8 + EXT - HCROP) * S + stereo_eye_shift(ground[LINE], eye);
+            run_of(&e, eye, LINE * S, vdp_color(g_cram[6 + k]), &x0, &x1);
+            CHECK(x0 == at && x1 == at + 32);
+        }
+    eyes_free(&e);
+}
+
+/* The window covers the screen's left columns at screen depth, and its
+ * neighbours go with the buildings and the ground. */
+static void test_window(void)
+{
+    enum { S = 4 };
+    clear_scene();
+    empty_world();
+    solid_tile(1, 5); solid_tile(2, 6);
+    g_vreg[3] = PLANE_A >> 10; g_vreg[17] = HWIN / 16;
+    for (int c = 0; c < 64 * 32; c++) put16(PLANE_A + (uint32_t)c * 2, entry(1, 0, 0, 0));
+    for (int c = 0; c < HW * HH; c++) { world.cells[1][c] = (uint16_t)entry(2, 0, 0, 0); world.z[c] = 50; }
+    vdp_stereo st = tilted(S, 0);
+    CHECK(ground[0] > 8);
+    eyes e = render_world(&st, S, NULL);
+    for (int eye = 0; eye < 2; eye++)
+        for (int Y = 0; Y < e.h; Y++) {
+            int x0, x1;
+            run_of(&e, eye, Y, vdp_color(g_cram[5]), &x0, &x1);
+            CHECK(x0 == (EXT - HCROP) * S && x1 == x0 + HWIN * S);
+        }
+    eyes_free(&e);
+}
+
+/* The test aid marks what lies beyond the rendered columns. Where both planes
+ * are empty the backdrop shows, also in a gap beside a building. */
+static void test_bare(void)
+{
+    enum { S = 4, CX = 20, LINE = 104 };
+    const uint32_t mark = 0xFFFF01FEu, back = vdp_color(g_cram[BACK]);
+    clear_scene();
+    empty_world();
+    solid_tile(1, 5);
+    int c = LINE / 8 * HW + CX + 2;
+    world.cells[0][c] = world.cells[0][c + 1] = (uint16_t)entry(1, 0, 0, 0);
+    world.z[c + 1] = 60;
+    vdp_stereo st = tilted(S, 0);
+    st.bare = mark;
+    eyes e = render_world(&st, S, NULL);
+    int gap = 0;
+    for (int eye = 0; eye < 2; eye++)
+        for (int Y = 0; Y < e.h; Y++) {
+            int x0, x1;
+            for (int X = 0; X < e.w; X++) CHECK(eye_at(&e, eye, X, Y) != mark);
+            run_of(&e, eye, Y, vdp_color(g_cram[5]), &x0, &x1);
+            for (int X = x0; X < x1; X++) gap += eye_at(&e, eye, X, Y) == back;
+        }
+    CHECK(gap > 0);
+    eyes_free(&e);
+
+    /* the same empty world without a margin: marked where the columns end, and only there */
+    static int16_t d[VDP_H];
+    static uint32_t fb[2][320 * S * VDP_H * S];
+    flat_table(d, 30);
+    st = (vdp_stereo){ .scale = S, .line_disp = d, .fb = { fb[0], fb[1] }, .pitch = 320 * S, .bare = mark };
+    empty_world();
+    vdp_render_opts o = { .world = { &world.plane[0], &world.plane[1] }, .stereo = &st };
+    vdp_render(low, VDP_MAX_W, &o);
+    for (int eye = 0; eye < 2; eye++)
+        for (int i = 0; i < 320 * S * VDP_H * S; i++) {
+            int X = i % (320 * S);
+            CHECK(fb[eye][i] == ((eye ? X < 15 : X >= 320 * S - 15) ? mark : back));
+        }
+}
+
+/* Replacement art stands up like the original: art that is another pattern
+ * enlarged gives the picture of a scene drawn with that pattern. Its holes
+ * then differ from those of the pattern it replaces, both ways. */
+static void test_heights_pack(void)
+{
+    static uint32_t texels[TILES + 1][32 * 32], frame[VDP_MAX_W * 4 * VDP_H * 4];
+    static vdp_hd_tile t[TILES + 1];
+    static vdp_hd p;
+    static uint8_t vram[TILES + 1][32];
+    for (int S = 1; S <= 4; S++) {
+        busy_world(1);
+        /* one palette for each pattern, as its art has fixed colours */
+        for (int pl = 0; pl < 2; pl++)
+            for (int c = 0; c < HW * HH; c++) {
+                uint16_t *w = &world.cells[pl][c];
+                if (*w != 0xFFFF) *w = (uint16_t)((*w & ~0x6000) | (*w & 3) << 13);
+            }
+        for (int c = 0; c < 64 * 32; c++) {
+            uint32_t a = PLANE_A + (uint32_t)c * 2;
+            put16(a, ((g_vram[a] << 8 | g_vram[a + 1]) & ~0x6000) | (g_vram[a + 1] & 3) << 13);
+        }
+        for (int k = 0; k < 80; k++) {          /* apart: which sprite covers which depends on the original pixels */
+            int tile = 1 + rnd(TILES);
+            put_sprite(k, k % 10 * 33 + rnd(20), k / 10 * 27 + rnd(16), 1, 1,
+                       entry(tile, tile & 3, rnd(2), rnd(4)), k < 79 ? k + 1 : 0);
+        }
+        memcpy(vram, g_vram, sizeof vram);
+        memset(&p, 0, sizeof p);
+        p.scale = S; p.fb = frame; p.pitch = VDP_MAX_W * S;
+        for (int k = 1; k <= TILES; k++) {
+            for (int y = 0; y < 8 * S; y++)
+                for (int x = 0; x < 8 * S; x++) {
+                    int v = cell_px((k + 8 > TILES ? k + 8 - TILES : k + 8), x / S, y / S);
+                    texels[k][y * 8 * S + x] = v ? vdp_color(g_cram[(k & 3) * 16 + v]) : 0;
+                }
+            t[k].rgba = texels[k];
+            p.tile[k] = &t[k];
+        }
+        vdp_stereo st = tilted(S, 50);
+        eyes hd = render_world(&st, S, &p);
+        /* the same scene with the patterns themselves exchanged */
+        for (int k = 1; k <= TILES; k++) memcpy(g_vram + k * 32, vram[k + 8 > TILES ? k + 8 - TILES : k + 8], 32);
+        eyes plain = render_world(&st, S, NULL);
+        check_world(&plain, &st, __LINE__);
+        for (int k = 0; k < 2; k++) CHECK(!memcmp(hd.fb[k], plain.fb[k], hd.total * sizeof(uint32_t)));
+        eyes_free(&hd);
+        eyes_free(&plain);
+    }
+}
+
 int main(void)
 {
     test_ordinary_frame();      /* first: its reference predates any stereo code */
@@ -521,6 +975,13 @@ int main(void)
     test_display_off();
     test_hd_pack();
     test_refused();
+    test_heights();
+    test_building();
+    test_holes();
+    test_near_but_below();
+    test_window();
+    test_bare();
+    test_heights_pack();
     puts("stereo render: all checks passed");
     return 0;
 }
