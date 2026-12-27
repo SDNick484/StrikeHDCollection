@@ -16,7 +16,7 @@ All rectangles are in pixels of one half, which is half the window wide.
             let some of the playfield through, so the other pixels may differ
             by that much (--see-through, in percent) and no more.
 --eyes      the eye pictures --shot-every saved in the same tick, without
-            "_L.bmp" and "_R.bmp": the left half must show the left eye.
+            "_L.png" and "_R.png": the left half must show the left eye.
 --swapped   ... or the right eye, with 3D Swap Eyes on.
 --plain     a screenshot of the same tick with stereo off, in a window half as
             wide. SHOT must be at 3D Depth 0. Each half must look like PLAIN,
@@ -143,7 +143,7 @@ def check_eyes(left, right, pic, prefix, swapped):
     be nearer to that eye (overlays cover some, and the scaling is not Pillow's)."""
     size = (pic[2], pic[3])
     eyes = []
-    for tag in ("_L.bmp", "_R.bmp"):
+    for tag in ("_L.png", "_R.png"):
         with Image.open(prefix + tag) as im:
             eyes.append(im.convert("RGB").resize(size, Image.Resampling.BILINEAR))
     if swapped:

@@ -1,14 +1,21 @@
 """Check the eye pictures written by --shot-every while stereo 3D is on.
 
-usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS [--sprites LOG]]
+usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS [--sprites LOG]] [--delete-checked]
        python -I tools/stereo_check.py DIR --scale S --range R --converge C --sprite-depths LOG [--heights DUMPS]
        python -I tools/stereo_check.py DIR --expect-flat
 
 DIR holds frame_NNNNNN.bmp (the ordinary frame) and, for playfield frames,
-frame_NNNNNN_L.bmp and frame_NNNNNN_R.bmp. R is the disparity between the
+frame_NNNNNN_L.png and frame_NNNNNN_R.png. R is the disparity between the
 bottom and the top line in sub-pixels, C the convergence in percent
 (src/stereo/stereo_depth.h). Needs Pillow. Prints one line for each frame and
 stops at the first failure.
+
+With --delete-checked each frame's files (the BMP, the two PNGs, and the matching
+heights dump if --heights was given) are removed once that frame has passed, and
+the files of failing frames are left in place so they can be looked at. A frame
+with a miss that the run as a whole may tolerate (--heights, --sprite-depths) is
+kept until the run has passed. Frames without eye pictures are removed when the
+run has passed. Frames that were not checked stay.
 
 Without --heights every pixel of a line must have the ground's disparity, which
 holds where no building is in view. DUMPS holds the heights the game wrote in
@@ -37,6 +44,7 @@ import glob
 import importlib.util
 import operator
 import os
+import re
 import sys
 from array import array
 
@@ -262,16 +270,56 @@ def measure(px, left, right, plain, scale):
     return score
 
 
-def check_sprite_depths(args, lefts, load):
+class Cleaner:
+    """--delete-checked. A frame goes as soon as it has passed; one that missed something the run
+    as a whole may tolerate waits for the verdict on the run."""
+
+    def __init__(self, args):
+        self.on, self.dir, self.dumps, self.held = args.delete_checked, args.dir, args.heights, []
+
+    def frame(self, number, missed=False):
+        """Frame `number` (the digits of its name) got through its own checks."""
+        if not self.on:
+            return
+        if missed:
+            self.held.append(number)
+            return
+        files = [os.path.join(self.dir, "frame_%s%s" % (number, e)) for e in (".bmp", "_L.png", "_R.png")]
+        if self.dumps:
+            files.append(os.path.join(self.dumps, "heights_%s.bin" % number))
+        for path in files:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def passed(self):
+        """The whole run passed: the held frames and the ones without eye pictures go too."""
+        if not self.on:
+            return
+        for number in self.held:
+            self.frame(number)
+        for path in glob.glob(os.path.join(self.dir, "frame_*.bmp")):
+            m = re.fullmatch(r"frame_(\d+)\.bmp", os.path.basename(path))
+            if m and not glob.glob(os.path.join(self.dir, "frame_%s_[LR].png" % m[1])):
+                self.frame(m[1])
+
+
+def misses(count):
+    """How much has been counted as not where it belongs."""
+    return (count["ground lines missed"] + sum(count[k] - count[k + ", right"] for k in ("raised", "level with the ground"))
+            + count["parts"] - count["right"] + count["whole"] - count["whole, one depth"]
+            + 2 * count["pairs"] - count["pairs, equal"] - count["pairs, body higher"])
+
+
+def check_sprite_depths(args, lefts, load, cleaner):
     """Compare the sprites in the eye pictures with the tags the game's sprites had."""
     scale, count = args.scale, collections.Counter()
-    shots = {int(os.path.basename(p)[len("frame_"):-len("_L.bmp")]): p[:-len("_L.bmp")] for p in lefts}
+    shots = {int(os.path.basename(p)[len("frame_"):-len("_L.png")]): p[:-len("_L.png")] for p in lefts}
     # The log is written before the frame counter moves on. The hidden frames in which the host takes
     # the picture of the minimap are in it too; the frames of the same numbers after them are shown.
     logged = {f[0] + 1: f[4] for f in tool("stereo_tags_check").frames(args.sprite_depths) if f[0] + 1 in shots}
     for num, sprites in logged.items():
-        base = shots[num]
-        left, right, plain = (Picture(base + e + ".bmp") for e in ("_L", "_R", ""))
+        base, before = shots[num], misses(count)
+        left, right, plain = (Picture(base + e) for e in ("_L.png", "_R.png", ".bmp"))
         width = left.w // scale
         count["frames"] += 1
         lost = [s.index for s in sprites if s.vis and not s.tag]
@@ -331,6 +379,7 @@ def check_sprite_depths(args, lefts, load):
                         count["pairs"] += 1
                         count["pairs, equal"] += shift == body
                         count["pairs, body higher"] += top < y
+        cleaner.frame(os.path.basename(base)[len("frame_"):], misses(count) > before)
     n, ok = count["parts"], count["right"]
     print("sprites: %d frames, every sprite in view tagged; %d parts, %d of them (%.1f%%) where they belong; "
           "%d over something nearer, %d right; %d not at the depth of their own lowest row; %d without detail"
@@ -359,12 +408,12 @@ def check_bare(name, eye, pic, scale):
 
 
 def check_frame(path, args, load, count):
-    base = path[:-len("_L.bmp")]
+    base = path[:-len("_L.png")]
     name = os.path.basename(base)
-    for other in (base + "_R.bmp", base + ".bmp"):
+    for other in (base + "_R.png", base + ".bmp"):
         if not os.path.exists(other):
             fail("%s: %s is missing" % (name, os.path.basename(other)))
-    left, right, plain = Picture(path), Picture(base + "_R.bmp"), Picture(base + ".bmp")
+    left, right, plain = Picture(path), Picture(base + "_R.png"), Picture(base + ".bmp")
     scale = args.scale
     if (left.w, left.h) != (right.w, right.h) or left.h != LINES * scale or left.w % scale:
         fail("%s: eyes are %dx%d and %dx%d" % (name, left.w, left.h, right.w, right.h))
@@ -447,6 +496,10 @@ def main():
     ap.add_argument("--sprite-depths", metavar="LOG",
                     help="check only the sprites: each at the depth its tag in this log gives it, or as near as the "
                          "building it shows over (--heights says where those are)")
+    ap.add_argument("--delete-checked", action="store_true",
+                    help="remove each frame's files (the BMP, the two PNGs, and the matching heights dump if --heights "
+                         "was given) once that frame has passed, and leave the files of failing frames in place so they "
+                         "can be looked at")
     ap.add_argument("--verbose", action="store_true", help="with --heights or --sprite-depths: print what misses")
     args = ap.parse_args()
     if args.sprites and not args.heights:
@@ -456,26 +509,32 @@ def main():
     if not os.path.isdir(args.dir):
         fail("%s is not a folder" % args.dir)
     if args.expect_flat:
-        eyes = sorted(glob.glob(os.path.join(args.dir, "frame_*_[LR].bmp")))
+        eyes = sorted(glob.glob(os.path.join(args.dir, "frame_*_[LR].png")))
         if eyes:
             fail("%s: there are eye pictures" % os.path.basename(eyes[0]))
         plain = len(glob.glob(os.path.join(args.dir, "frame_*.bmp")))
         if not plain:
             fail("no frames in %s" % args.dir)
         print("ok: %d frames, no eye pictures" % plain)
+        Cleaner(args).passed()
         return
-    lefts = sorted(glob.glob(os.path.join(args.dir, "frame_*_L.bmp")))
-    if len(glob.glob(os.path.join(args.dir, "frame_*_R.bmp"))) > len(lefts):
+    lefts = sorted(glob.glob(os.path.join(args.dir, "frame_*_L.png")))
+    if len(glob.glob(os.path.join(args.dir, "frame_*_R.png"))) > len(lefts):
         fail("%s has right eye pictures without a left one" % args.dir)
     if not lefts:
         fail("no eye pictures in %s" % args.dir)
     load, count = load_dumps(args.heights) if args.heights else None, collections.Counter()
+    cleaner = Cleaner(args)
     if args.sprite_depths:
-        check_sprite_depths(args, lefts, load)
+        check_sprite_depths(args, lefts, load, cleaner)
+        cleaner.passed()
         return
     for path in lefts:
+        before = misses(count)
         check_frame(path, args, load, count)
+        cleaner.frame(os.path.basename(path)[len("frame_"):-len("_L.png")], misses(count) > before)
     if not load:
+        cleaner.passed()
         return
     raised, right = count["raised"], count["raised, right"]
     print("buildings: %d stretches off the ground's depth, %d of them (%.1f%%) where they belong, %d at the ground's depth; "
@@ -490,6 +549,7 @@ def main():
         fail("only %d stretches of buildings to measure" % raised)
     if right < (HIT_BARE if args.sprites else HIT) * raised:
         fail("%d of %d stretches of buildings are not where they belong" % (raised - right, raised))
+    cleaner.passed()
 
 
 if __name__ == "__main__":
