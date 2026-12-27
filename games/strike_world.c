@@ -278,14 +278,17 @@ static int obj_base_line(const map_obj *m, int i, int j)
     return v == 0x80 ? NO_BASE : m->base_y + (int8_t)v;
 }
 
+/* 0 = the pattern is empty, 1 = it has pixels, 2 = it is solid: no pixel is transparent. */
 static inline int tile_opaque(int tile)
 {
-    uint64_t v[4];
+    uint64_t v[4], solid = 0x1111111111111111u;
     memcpy(v, &g_vram[tile * 32], sizeof v);
-    return (v[0] | v[1] | v[2] | v[3]) != 0;
+    if (!(v[0] | v[1] | v[2] | v[3])) return 0;
+    for (int i = 0; i < 4; i++) solid &= v[i] | v[i] >> 1 | v[i] >> 2 | v[i] >> 3;
+    return solid == 0x1111111111111111u ? 2 : 1;
 }
 
-/* Patterns of an object's cells, and which of them have pixels. */
+/* Patterns of an object's cells, and which of them have pixels (as tile_opaque says it). */
 static void obj_tiles(const strike_cfg *c, const map_obj *m, uint16_t *tile, uint8_t *opaque)
 {
     for (int k = 0; k < m->w * m->h; k++) {
@@ -302,20 +305,58 @@ static int unwrap(int b, int top)
     return b != NO_BASE && b - top >= 256 ? b - 256 : b;
 }
 
+/* What stands in one column of an object: its top edge, the contact line at
+ * the front, and the ground line of the topmost cell, which is the back edge. */
+typedef struct { int top, front, back; } column;
+
+static int obj_column(const map_obj *m, const uint8_t *opaque, int i, column *c)
+{
+    c->top = c->front = 0;
+    c->back = NO_BASE;
+    for (int j = 0; j < m->h; j++) {
+        int b = obj_base_line(m, i, j), y = (m->y0 + j) * 8;
+        if (b == NO_BASE || !opaque[j * m->w + i]) continue;
+        if (c->back == NO_BASE) { c->top = y; c->back = unwrap(b, y); }
+        c->front = y + 8;
+    }
+    return c->back != NO_BASE;
+}
+
+/* Some depth maps end before the building does: Urban Strike's black tower has
+ * one for 18 of its 27 columns. The rest is then taken as more of the same
+ * wall, as the nearest column with a ground line has it on the same row. But
+ * most columns without one are no walls: shadows, which are dithered and so
+ * have no solid cell, and paving, fences, and other low things around a
+ * building. In all the maps of the three games that were looked at, those
+ * reach 30 pixels up at most where they have solid cells, and walls 38. */
+#define WALL_MIN 32
+static int wall_goes_on(const map_obj *m, const uint8_t *opaque, int i, const column *c)
+{
+    int drawn = 0, solid = 0, top = 0;
+    for (int j = 0; j < m->h; j++) {
+        int v = opaque[j * m->w + i];
+        if (v && !drawn) top = (m->y0 + j) * 8;
+        drawn += v != 0;
+        solid += v == 2;
+    }
+    return drawn && solid * 2 >= drawn && c->front - top >= WALL_MIN && c->back - c->top >= WALL_MIN;
+}
+
 /* Heights of all the object's cells, on screen or not: worked out from the
  * visible part alone they would change as a building scrolls out of view. */
 static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uint8_t *slope)
 {
     for (int i = 0; i < m->w; i++) {
-        /* what stands in this column: top edge, contact line at the front,
-         * and the ground line of the topmost cell, which is the back edge */
-        int top = 0, front = 0, back = NO_BASE;
-        for (int j = 0; j < m->h; j++) {
-            int b = obj_base_line(m, i, j), y = (m->y0 + j) * 8;
-            if (b == NO_BASE || !opaque[j * m->w + i]) continue;
-            if (back == NO_BASE) { top = y; back = unwrap(b, y); }
-            front = y + 8;
+        column c;
+        int from = i;                                /* the column whose ground lines count */
+        if (!obj_column(m, opaque, i, &c)) {
+            for (int d = 1; d < m->w; d++) {         /* at the same distance the left one */
+                if (i - d >= 0 && obj_column(m, opaque, i - d, &c)) { from = i - d; break; }
+                if (i + d < m->w && obj_column(m, opaque, i + d, &c)) { from = i + d; break; }
+            }
+            if (from != i && !wall_goes_on(m, opaque, i, &c)) c.back = NO_BASE;
         }
+        int top = c.top, front = c.front, back = c.back;
         int roof = back - top;
         for (int j = 0; j < m->h; j++) {
             int y = (m->y0 + j) * 8, k = j * m->w + i, hh = 0, wall = 0;
@@ -325,7 +366,7 @@ static void obj_heights(const map_obj *m, const uint8_t *opaque, int16_t *z, uin
                 wall = hh >= 8;
                 if (!wall) hh -= 4;                          /* would end below the ground: level, at its middle */
             } else {
-                int b = unwrap(obj_base_line(m, i, j), top), contact = b == NO_BASE ? back : b;
+                int b = unwrap(obj_base_line(m, from, j), top), contact = b == NO_BASE ? back : b;
                 if (contact < front) contact = front;
                 hh = contact - y;                            /* the wall, at the cell's top row */
                 wall = hh <= roof;

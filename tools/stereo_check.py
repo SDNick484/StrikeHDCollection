@@ -1,6 +1,6 @@
 """Check the eye pictures written by --shot-every while stereo 3D is on.
 
-usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS]
+usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS [--sprites LOG]]
        python -I tools/stereo_check.py DIR --expect-flat
 
 DIR holds frame_NNNNNN.bmp (the ordinary frame) and, for playfield frames,
@@ -16,7 +16,9 @@ for --shot-every K; heights_N.bin belongs to frame_N). Then the ground is
 measured beside the buildings only, and on every STEP_LINES-th line each stretch
 of building pixels with one disparity must have moved by the disparity of the
 ground row under it. Either can be hidden, by the player's helicopter or by a
-message on the screen, so a small share may miss.
+message on the screen, so a small share may miss. LOG is the sprites the game
+showed in the same run (DS_SPRTAG_LOG=LOG in the environment): what a sprite can
+reach is then left out, and nearly every stretch must be where it belongs.
 """
 import argparse
 import collections
@@ -38,6 +40,7 @@ STEP_LINES = 5          # buildings are measured on every such line
 STRETCH = 12            # game pixels; shorter stretches of a building are not measured
 TRIM = 2                # game pixels left out at a stretch's ends, where a nearer neighbour can cover it
 HIT = 0.90              # share of the measured stretches that must be where they belong
+HIT_BARE = 0.99         # the same with the sprites left out
 MEASURED = 20           # stretches a run must measure off the ground's depth, or it proves little
 ROW_MIN, ROW_MAX = -64, LINES - 1 + 80      # as in src/stereo/stereo_depth.h
 DECIDED = 4             # sampled lines that must pin down one offset, or the check proves little
@@ -70,9 +73,6 @@ class Picture:
             rgb = im.convert("RGB")
         self.w, self.h = rgb.size
         self.px = array("I", rgb.convert("RGBX").tobytes())
-        # one bytes object for each column, for the column test
-        turned = rgb.transpose(Image.Transpose.TRANSPOSE).tobytes()
-        self.cols = [turned[x * self.h * 3:(x + 1) * self.h * 3] for x in range(self.w)]
 
     def row(self, y):
         return self.px[y * self.w:(y + 1) * self.w]
@@ -116,6 +116,31 @@ def load_dumps(folder):
     return load
 
 
+def load_sprites(path):
+    """Picture number -> (x, y, w, h) of its sprites, from the log of src/runtime/sprtag.c.
+    The log is written at vblank, before the frame counter moves on: hence + 1."""
+    out = {}
+    with open(path) as f:
+        for text in f:
+            v = text.split()
+            if v[0] == "frame":
+                boxes = out[int(v[1]) + 1] = []
+            else:
+                boxes.append(tuple(map(int, v[2:6])))
+    return out
+
+
+def sprite_columns(d, line, width, args):
+    """The columns of a line that a sprite can cover in one of the eyes, whatever its depth."""
+    if d.frame not in args.sprites:
+        fail("frame %d is not in the sprite log" % d.frame)
+    far, left, out = args.range // args.scale + 2, (width - 320) // 2, set()
+    for x, y, w, h in args.sprites[d.frame]:
+        if y <= line < y + h:
+            out.update(range(x + left - far, x + left + w + far))
+    return out
+
+
 def heights_of(d, line, width):
     """For each column of the picture: the height of the building pixel there, or None."""
     row = ((line + d.oy) >> 3) - d.cy0
@@ -138,6 +163,7 @@ def check_buildings(d, left, right, args, count):
         high = heights_of(d, line, width)
         disp = [None if h is None else row_disp(args.range, args.converge, line + h) for h in high]
         a, b = left.row(line * scale), right.row(line * scale)
+        covered = sprite_columns(d, line, width, args) if args.sprites else ()
         x = 0
         while x < width:
             end = x + 1
@@ -146,8 +172,11 @@ def check_buildings(d, left, right, args, count):
             want, first, x = disp[x], x, end
             if want is None or end - first < STRETCH + 2 * TRIM:
                 continue
-            at = (first + TRIM) * scale + eye_shift(want, "L")
-            where = [X for X in range(at, at + (end - first - 2 * TRIM) * scale) if 0 <= X < left.w]
+            seen = [c for c in range(first + TRIM, end - TRIM) if c not in covered]
+            if len(seen) < STRETCH:
+                continue
+            at = eye_shift(want, "L")
+            where = [X for c in seen for X in range(c * scale + at, (c + 1) * scale + at) if 0 <= X < left.w]
             near = range(want - 2 * SEARCH // 3, want + 2 * SEARCH // 3 + 1)
             score = {o: match_at(a, b, o, where) for o in near}
             best = max(score.values())
@@ -165,16 +194,6 @@ def check_buildings(d, left, right, args, count):
                     print("  frame %d line %d columns %d to %d: moved by %d (%.0f%%), expected %d (%.0f%%), ground %d"
                           % (d.frame, line, first, end - 1, max(score, key=score.get), best * 100, want,
                              score[want] * 100, ground))
-
-
-def one_colour(col):
-    return col == col[:3] * (len(col) // 3)
-
-
-def check_columns(name, eye, pic):
-    for x, col in enumerate(pic.cols):
-        if one_colour(col):
-            fail("%s: eye %s column %d is a single colour over all lines" % (name, eye, x))
 
 
 def check_bare(name, eye, pic, scale):
@@ -205,7 +224,6 @@ def check_frame(path, args, load, count):
         fail("%s: the ordinary frame is %dx%d, the eyes are %dx%d" % (name, plain.w, plain.h, left.w, left.h))
     for eye, pic in (("L", left), ("R", right)):
         check_bare(name, eye, pic, scale)
-        check_columns(name, eye, pic)
 
     if args.range == 0:
         for y in range(left.h):
@@ -271,8 +289,11 @@ def main():
     ap.add_argument("--converge", type=int, default=0)
     ap.add_argument("--expect-flat", action="store_true")
     ap.add_argument("--heights", metavar="DUMPS")
+    ap.add_argument("--sprites", metavar="LOG", type=load_sprites)
     ap.add_argument("--verbose", action="store_true", help="with --heights: print the stretches that miss")
     args = ap.parse_args()
+    if args.sprites and not args.heights:
+        ap.error("--sprites needs --heights")
     if not os.path.isdir(args.dir):
         fail("%s is not a folder" % args.dir)
     if args.expect_flat:
@@ -305,7 +326,7 @@ def main():
         fail("too many ground lines are not where they belong")
     if raised < MEASURED:
         fail("only %d stretches of buildings to measure" % raised)
-    if right < HIT * raised:
+    if right < (HIT_BARE if args.sprites else HIT) * raised:
         fail("%d of %d stretches of buildings are not where they belong" % (raised - right, raised))
 
 

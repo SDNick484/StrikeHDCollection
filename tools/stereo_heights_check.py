@@ -16,8 +16,8 @@ for each playfield frame, and checks in every file that:
   - a wall falls by exactly one for each pixel row, also from one wall cell to
     the next with the same base line, and an aerial meets the top cell of its
     building in the same way;
-  - the heights equal the rule worked out again here, for objects that are
-    completely on screen;
+  - the heights equal the rule worked out again here, for objects of which
+    every cell was seen, at once or in several frames;
   - an object keeps its heights while it is partly off screen (as long as the
     patterns it is drawn with stay the same: when it first comes into view the
     game can still be loading them);
@@ -51,6 +51,8 @@ MAX_HEIGHT = 256          # a height this large is a depth byte that wrapped
 NOT_DRAWN_SHARE = 0.02    # of the base lines set, for a whole run
 NOT_DRAWN_FRAMES = 60     # for one object, without a break
 HOLD_FRAMES = 2           # as in games/strike_world.c
+WALL_MIN = 32             # the same
+SOLID = 2                 # in Dump.opaque: no pixel of the pattern is transparent
 SHORT_SHARE = 0.002       # of the base lines set, for a whole run
 
 Object = collections.namedtuple("Object", "a blk tm dm x0 y0 x1 y1 base_y flags pixels")
@@ -96,21 +98,45 @@ class Dump:
             raise ValueError(f"{path}: {len(data)} bytes, expected {at}")
 
 
-def rule(y0, base, opaque):
-    """Heights and slopes of one column of an object, top to bottom. y0 is the
-    column's first cell row; base and opaque have an entry for each cell."""
-    ys = [(y0 + j) * 8 for j in range(len(base))]
+def stands(y0, base, opaque):
+    """Top edge, front, and back edge of one column; None = the depth map has nothing there."""
     solid = [j for j in range(len(base)) if base[j] != NO_BASE and opaque[j]]
     if not solid:
-        return [(0, 0)] * len(base)
-    top, front = ys[solid[0]], ys[solid[-1]] + 8
-    unwrapped = [b - 256 if b != NO_BASE and b - top >= 256 else b for b in base]
-    bl = unwrapped[solid[0]]
+        return None
+    top, b = (y0 + solid[0]) * 8, base[solid[0]]
+    return top, (y0 + solid[-1]) * 8 + 8, b - 256 if b - top >= 256 else b
+
+
+def goes_on(y0, opaque, side):
+    """Is this column, which the depth map leaves out, more of the wall beside it?"""
+    drawn = [j for j, v in enumerate(opaque) if v]
+    top, front, back = side
+    return (len([j for j in drawn if opaque[j] == SOLID]) * 2 >= len(drawn) > 0
+            and min(front - (y0 + drawn[0]) * 8, back - top) >= WALL_MIN)
+
+
+def rule(y0, base, opaque, i):
+    """Heights and slopes of column i of an object, top to bottom. y0 is the
+    object's first cell row; base and opaque have a list for each column."""
+    rows = range(len(base[i]))
+    side, lines = stands(y0, base[i], opaque[i]), base[i]
+    if side is None:
+        known = [k for k in range(len(base)) if stands(y0, base[k], opaque[k])]
+        if not known:
+            return [(0, 0) for _ in rows]
+        near = min(known, key=lambda k: (abs(k - i), k))
+        side, lines = stands(y0, base[near], opaque[near]), base[near]
+        if not goes_on(y0, opaque[i], side):
+            return [(0, 0) for _ in rows]
+    top, front, bl = side
     height = max(0, bl - top)
     out = []
-    for y, b, pixels in zip(ys, unwrapped, opaque):
+    for j in rows:
+        y, b = (y0 + j) * 8, lines[j]
+        if b != NO_BASE and b - top >= 256:
+            b -= 256
         contact = max(front, bl if b == NO_BASE else b)
-        if y >= front or not pixels:
+        if y >= front or not opaque[i][j]:
             out.append((0, 0))
         elif y < top:
             out.append((bl - y, 1) if bl - y >= 8 else (max(0, bl - (y + 4)), 0))
@@ -127,6 +153,7 @@ class Checker:
         self.errors = collections.Counter()
         self.shown = collections.Counter()
         self.cells = {}                   # object state -> {cell: (z, slope)}
+        self.data = {}                    # object state -> {cell: (base line, opaque)}
         self.full, self.partial = set(), set()
         self.maps = collections.defaultdict(set)
         self.patterns = collections.defaultdict(set)
@@ -259,34 +286,43 @@ class Checker:
                 continue
             self.maps[o.a, o.base_y].add(o.tm)
             self.patterns[o._replace(pixels=0, flags=0)].add(o.pixels)
-            w, h = o.x1 - o.x0, o.y1 - o.y0
             inside = (o.x0 >= d.cx0 and o.x1 <= d.cx0 + d.w and o.y0 >= d.cy0 and o.y1 <= d.cy0 + d.h)
             state = o._replace(flags=0)
             (self.full if inside else self.partial).add(state)
-            known = self.cells.setdefault(state, {})
+            known, data = self.cells.setdefault(state, {}), self.data.setdefault(state, {})
             for k in own:
                 at = (d.cx0 + k % d.w - o.x0, d.cy0 + k // d.w - o.y0)
                 have = (d.z[k], d.slope[k])
+                data[at] = (d.base[k], d.opaque[k])
                 if known.setdefault(at, have) != have:
                     self.fail("changed", f"frame {d.frame} object {o.a:06X} cell {at}: {known[at]} became {have}")
                 self.count["object cells"] += 1
                 self.count["object cells, partly off screen"] += not inside
-            if inside and len(own) == w * h:      # nothing else is drawn over it: all its data is here
-                self.count["objects worked out again"] += 1
-                for i in range(w):
-                    col = [(o.y0 + j - d.cy0) * d.w + o.x0 + i - d.cx0 for j in range(h)]
-                    want = rule(o.y0, [d.base[k] for k in col], [d.opaque[k] for k in col])
-                    for j, k in enumerate(col):
-                        if want[j] != (d.z[k], d.slope[k]):
-                            self.fail("rule", f"frame {d.frame} object {o.a:06X} cell {(i, j)}: "
-                                              f"{(d.z[k], d.slope[k])}, expected {want[j]}")
+
+    def rules(self):
+        """Work out again every object that has been seen whole, piece by piece."""
+        for o, data in self.data.items():
+            w, h = o.x1 - o.x0, o.y1 - o.y0
+            if len(data) != w * h:
+                continue
+            self.count["objects worked out again"] += 1
+            base, opaque = ([[data[i, j][n] for j in range(h)] for i in range(w)] for n in (0, 1))
+            for i in range(w):
+                want = rule(o.y0, base, opaque, i)
+                if want != [(0, 0)] * h and not stands(o.y0, base[i], opaque[i]):
+                    self.count["columns beyond the depth map that stand"] += 1
+                for j in range(h):
+                    if want[j] != self.cells[o][i, j]:
+                        self.fail("rule", f"object {o.a:06X} tile map {o.tm:06X} cell {(i, j)}: "
+                                          f"{self.cells[o][i, j]}, expected {want[j]}")
 
     def report(self, min_frames):
+        self.rules()
         c = self.count
         both = self.full & self.partial
         for name in ("frames", "base lines", "base lines set", "level cells", "wall cells", "wall joints",
                      "wall joints between two walls", "aerial joints", "max height, with pixels", "base lines of objects not drawn yet",
-                     "object cells", "object cells, partly off screen", "objects worked out again",
+                     "object cells", "object cells, partly off screen", "objects worked out again", "columns beyond the depth map that stand",
                      "frames with a short object list", "cells that kept their height", "base lines without their object",
                      "of them with pixels, height not kept"):
             print(f"  {name}: {c[name]}")

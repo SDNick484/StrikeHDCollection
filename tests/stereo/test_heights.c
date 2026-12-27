@@ -1,6 +1,8 @@
-/* Tests of the heights of the overlay's cells (games/strike_world.c) in the
- * frames in which the game's object list is found cut short: a height is
- * kept, but never for longer than it says. The machine is stood in for below. */
+/* Tests of the heights of the overlay's cells (games/strike_world.c): in the
+ * frames in which the game's object list is found cut short, a height is
+ * kept, but never for longer than it says; and where an object's depth map ends
+ * before its wall does, the wall goes on, but no shadow or paving stands up.
+ * The machine is stood in for below. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,8 +125,123 @@ static void check_at(int line, int a, int b, int c, int d)
 }
 #define check(a, b, c, d) check_at(__LINE__, a, b, c, d)
 
+/* One object alone, WW by WH cells. Its patterns: S = solid, d = dithered (every
+ * other pixel), . = empty. Its depth map: the ground line, in rows from its
+ * top, or -1 where nothing stands. */
+enum { WW = 6, WH = 8 };
+static const int covered[WW] = { 7, 7, 7, -1, -1, -1 };
+static void wall(const char *const rows[WH], const int line[WW])
+{
+    static uint32_t n;
+    setup();
+    ram32(cfg.level_ptr, LEVEL + 0x40 + n++ % 4 * 4);      /* another level: nothing cached */
+    for (int i = 0; i < OBJECTS; i++)
+        for (int k = 0; k < 6; k++) entry(X0(i) + k % 2, Y0 + k / 2, 0);
+    list(1);
+    ram16(BLOCK(0) + 8, Y0 + WH);
+    ram16(BLOCK(0) + 10, X0(0) + WW);
+    ram16(TILEMAP, WW);
+    ram16(0xFF2300 + 0x10, Y0 * 8);
+    memset(&g_vram[0x34 * 32], 0x48, 32);
+    memset(&g_vram[0x35 * 32], 0x20, 32);
+    memset(&g_vram[0x36 * 32], 0, 32);
+    for (int k = 0; k < WW * WH; k++) {
+        int c = rows[k / WW][k % WW], tile = c == 'S' ? 0x34 : c == 'd' ? 0x35 : 0x36;
+        ram16(0xFF2100 + (uint32_t)k * 2, tile - 0x34);
+        g_ram[0x2400 + k] = (uint8_t)(line[k % WW] < 0 ? 0x80 : line[k % WW] * 8);
+        entry(X0(0) + k % WW, Y0 + k / WW, tile);
+    }
+    frame(100);
+}
+/* The heights of a column's cells from the top, each a digit: z / 8, or - for a cell that is level. */
+static const char *column(int i)
+{
+    static char t[WH + 1];
+    for (int j = 0; j < WH; j++) {
+        int k = (Y0 + j - wp[0].cy0) * wp[0].w + X0(0) + i - wp[0].cx0;
+        CHECK(z[k] % 8 == 0 && z[k] < 80 && (!slope[k] || z[k]));
+        t[j] = (char)(slope[k] ? '0' + z[k] / 8 : z[k] ? '-' : '0');
+    }
+    return t;
+}
+#define col(i, want) do { if (strcmp(column(i), want)) { \
+    fprintf(stderr, "%s:%d: column %d is %s, want %s\n", __FILE__, __LINE__, i, column(i), want); \
+    exit(1); } } while (0)
+
+static void test_walls(void)
+{
+    /* the map covers half of a wall: the rest has the same height on the same row, but not where it is empty */
+    static const char *const half[WH] = { "SSS...", "SSSS..", "SSSSS.", "SSSSSS", "SSSSS.", "SSSSSS", "SSSSSS", "...SSS" };
+    static const int none[WW] = { -1, -1, -1, -1, -1, -1 }, right[WW] = { -1, -1, -1, 7, 7, 7 };
+    static const int gap[WW] = { 7, 7, -1, 7, 7, 7 }, steps[WW] = { 7, -1, -1, -1, 8, -1 };
+    wall(half, covered);
+    for (int i = 0; i < 3; i++) col(i, "76543210");
+    col(3, "06543210");
+    col(4, "00543210");
+    col(5, "00040210");
+    /* no depth map: a tree, or a road */
+    wall(half, none);
+    for (int i = 0; i < WW; i++) col(i, "00000000");
+
+    /* the same to the left, and in the middle */
+    static const char *const full[WH] = { "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "......" };
+    wall(full, right);
+    for (int i = 0; i < WW; i++) col(i, "76543210");
+    wall(full, gap);
+    col(2, "76543210");
+    /* the nearest one counts, the left one if both are as near */
+    static const char *const two[WH] = { "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS", "SSSSSS" };
+    wall(two, steps);
+    for (int i = 0; i < WW; i++) col(i, i < 3 ? "-7654321" : "87654321");
+
+    /* a painted shadow is dithered: it lies on the ground, however far up the picture it goes */
+    static const char *const shadow[WH] = { "SSSd..", "SSSdd.", "SSSddd", "SSSddd", "SSSddd", "SSSddd", "SSSddd", "......" };
+    wall(shadow, covered);
+    col(2, "76543210");
+    for (int i = 3; i < WW; i++) col(i, "00000000");
+    /* half of the cells solid is a wall with an edge, less is not */
+    static const char *const edge[WH] = { "SSSddd", "SSSddd", "SSSddd", "SSSSdS", "SSSSSS", "SSSSSS", "SSS...", "......" };
+    wall(edge, covered);
+    col(3, "76543200");
+    col(4, "00000000");
+    col(5, "76543200");
+
+    /* paving is solid, but low: from 32 up it is a wall */
+    static const char *const low[WH] = { "SSS...", "SSS...", "SSS...", "SSSS..", "SSSSS.", "SSSSSS", "SSSSSS", "...SSS" };
+    wall(low, covered);
+    col(3, "00043210");
+    col(4, "00000000");
+    col(5, "00000000");
+    /* and beside something low (16 high, on a long apron) nothing is a wall */
+    static const int flat[WW] = { 2, 2, 2, -1, -1, -1 };
+    wall(full, flat);
+    CHECK(column(2)[0] == '-');
+    for (int i = 3; i < WW; i++) col(i, "00000000");
+
+    /* a second wall in front of the first, from the fourth row on: beside it too */
+    wall(full, covered);
+    for (int j = 3; j < WH; j++) g_ram[0x2400 + j * WW + 2] = 9 * 8;
+    ram32(cfg.level_ptr, LEVEL + 0x80);
+    frame(101);
+    for (int i = 2; i < WW; i++) col(i, "76565430");
+}
+
+/* A cell without height, then a height in a frame that finds the list cut short. */
+static void test_rise(void)
+{
+    setup();
+    memset(&g_vram[0x34 * 32], 0, 32);             /* not loaded yet: empty cells don't stand */
+    frame(100); check(0, 0, 0, 0);
+    memset(&g_vram[0x34 * 32], 0x11, 32);
+    list(3);
+    frame(101); check(6, 6, 6, 0);
+}
+
 int main(void)
 {
+    test_walls();
+    test_rise();
+
     /* cut short: the heights stay for two frames, not for a third */
     setup();
     frame(100); check(6, 6, 6, 6);
