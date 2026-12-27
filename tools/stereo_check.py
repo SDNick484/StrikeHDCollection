@@ -1,6 +1,6 @@
 """Check the eye pictures written by --shot-every while stereo 3D is on.
 
-usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C
+usage: python -I tools/stereo_check.py DIR --scale S --range R --converge C [--heights DUMPS]
        python -I tools/stereo_check.py DIR --expect-flat
 
 DIR holds frame_NNNNNN.bmp (the ordinary frame) and, for playfield frames,
@@ -8,9 +8,20 @@ frame_NNNNNN_L.bmp and frame_NNNNNN_R.bmp. R is the disparity between the
 bottom and the top line in sub-pixels, C the convergence in percent
 (src/stereo/stereo_depth.h). Needs Pillow. Prints one line for each frame and
 stops at the first failure.
+
+Without --heights every pixel of a line must have the ground's disparity, which
+holds where no building is in view. DUMPS holds the heights the game wrote in
+the same run (DS_ST_HEIGHTS=DUMPS in the environment, and DS_ST_HEIGHTS_EVERY=K
+for --shot-every K; heights_N.bin belongs to frame_N). Then the ground is
+measured beside the buildings only, and on every STEP_LINES-th line each stretch
+of building pixels with one disparity must have moved by the disparity of the
+ground row under it. Either can be hidden, by the player's helicopter or by a
+message on the screen, so a small share may miss.
 """
 import argparse
+import collections
 import glob
+import importlib.util
 import operator
 import os
 import sys
@@ -23,6 +34,12 @@ SAMPLE = 16             # lines checked in each frame, spread from top to bottom
 SEARCH = 64             # offsets tried either way, in sub-pixels (more when R is larger)
 MATCH = 0.90            # share of the overlapping pixels that must be equal
 BARE = array("I", bytes((255, 1, 254, 255)))[0]     # STEREO_BARE in src/host/stereo.h
+STEP_LINES = 5          # buildings are measured on every such line
+STRETCH = 12            # game pixels; shorter stretches of a building are not measured
+TRIM = 2                # game pixels left out at a stretch's ends, where a nearer neighbour can cover it
+HIT = 0.90              # share of the measured stretches that must be where they belong
+MEASURED = 20           # stretches a run must measure off the ground's depth, or it proves little
+ROW_MIN, ROW_MAX = -64, LINES - 1 + 80      # as in src/stereo/stereo_depth.h
 DECIDED = 4             # sampled lines that must pin down one offset, or the check proves little
 
 
@@ -31,11 +48,12 @@ def fail(msg):
     sys.exit(1)
 
 
-def ground_disp(rng, converge, line):
-    """stereo_ground_disp, from the range on."""
+def row_disp(rng, converge, row):
+    """stereo_row_disp, from the range on."""
     last = LINES - 1
     converge = min(max(converge, 0), 100)
-    num = rng * ((last - line) * 100 - converge * last)
+    row = min(max(row, ROW_MIN), ROW_MAX)
+    num = rng * ((last - row) * 100 - converge * last)
     den = last * 100
     return -((-num + den // 2) // den) if num < 0 else (num + den // 2) // den
 
@@ -74,6 +92,81 @@ def match(a, b, off):
     return sum(map(operator.eq, p, q)) / n
 
 
+def match_at(a, b, off, where):
+    """The same for the positions `where` of a only."""
+    hits = [a[x] == b[x + off] for x in where if 0 <= x + off < len(b)]
+    return sum(hits) / len(hits) if hits else 0
+
+
+def load_dumps(folder):
+    """The reader of the dumps, which is part of tools/stereo_heights_check.py."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stereo_heights_check.py")
+    spec = importlib.util.spec_from_file_location("stereo_heights_check", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def load(number):
+        file = os.path.join(folder, "heights_%s.bin" % number)
+        if not os.path.exists(file):
+            fail("frame_%s has no heights dump" % number)
+        d = mod.Dump(file)
+        if d.frame != int(number):
+            fail("%s is of frame %d" % (os.path.basename(file), d.frame))
+        return d
+    return load
+
+
+def heights_of(d, line, width):
+    """For each column of the picture: the height of the building pixel there, or None."""
+    row = ((line + d.oy) >> 3) - d.cy0
+    out = [None] * width
+    for x in range(width):
+        wx = x - (width - 320) // 2 + d.ox
+        k = (wx >> 3) - d.cx0
+        if 0 <= row < d.h and 0 <= k < d.w:
+            c, y = row * d.w + k, (line + d.oy) & 7
+            if d.shape[c * 8 + y] & 0x80 >> (wx & 7):
+                out[x] = max(0, d.z[c] - (y if d.slope[c] else 0))
+    return out
+
+
+def check_buildings(d, left, right, args, count):
+    """Measure the stretches of buildings on some lines of one frame."""
+    scale, width = args.scale, left.w // args.scale
+    for line in range(0, LINES, STEP_LINES):
+        ground = row_disp(args.range, args.converge, line)
+        high = heights_of(d, line, width)
+        disp = [None if h is None else row_disp(args.range, args.converge, line + h) for h in high]
+        a, b = left.row(line * scale), right.row(line * scale)
+        x = 0
+        while x < width:
+            end = x + 1
+            while end < width and disp[end] == disp[x]:
+                end += 1
+            want, first, x = disp[x], x, end
+            if want is None or end - first < STRETCH + 2 * TRIM:
+                continue
+            at = (first + TRIM) * scale + eye_shift(want, "L")
+            where = [X for X in range(at, at + (end - first - 2 * TRIM) * scale) if 0 <= X < left.w]
+            near = range(want - 2 * SEARCH // 3, want + 2 * SEARCH // 3 + 1)
+            score = {o: match_at(a, b, o, where) for o in near}
+            best = max(score.values())
+            if list(score.values()).count(best) > 1:
+                count["undecided"] += 1         # a plain wall
+                continue
+            kind = "raised" if want != ground else "level with the ground"
+            count[kind] += 1
+            if score[want] == best and best >= MATCH:
+                count[kind + ", right"] += 1
+                count["largest step"] = max(count["largest step"], ground - want)
+            else:
+                count["at the ground's depth"] += score.get(ground) == best
+                if args.verbose:
+                    print("  frame %d line %d columns %d to %d: moved by %d (%.0f%%), expected %d (%.0f%%), ground %d"
+                          % (d.frame, line, first, end - 1, max(score, key=score.get), best * 100, want,
+                             score[want] * 100, ground))
+
+
 def one_colour(col):
     return col == col[:3] * (len(col) // 3)
 
@@ -85,7 +178,7 @@ def check_columns(name, eye, pic):
 
 
 def check_bare(name, eye, pic, scale):
-    """The host paints what no layer reaches in a colour of its own."""
+    """The host paints what lies beyond the rendered columns in a colour of its own."""
     if BARE not in pic.px:
         return
     y, x = divmod(pic.px.index(BARE), pic.w)
@@ -93,7 +186,7 @@ def check_bare(name, eye, pic, scale):
          % (name, y // scale, eye, pic.px.count(BARE), x, pic.w))
 
 
-def check_frame(path, args):
+def check_frame(path, args, load, count):
     base = path[:-len("_L.bmp")]
     name = os.path.basename(base)
     for other in (base + "_R.bmp", base + ".bmp"):
@@ -124,28 +217,47 @@ def check_frame(path, args):
         print("%s ok: %dx%d, flat, equal to the ordinary frame" % (name, left.w, left.h))
         return
 
+    d = load(name[len("frame_"):]) if load else None
+    if d:
+        check_buildings(d, left, right, args, count)
     reach = max(SEARCH, args.range + scale)
     decided = 0
     disps = []
     for i in range(SAMPLE):
         line = i * (LINES - 1) // (SAMPLE - 1)
-        want = ground_disp(args.range, args.converge, line)
+        want = row_disp(args.range, args.converge, line)
         disps.append(want)
         a, b = left.row(line * scale), right.row(line * scale)
-        score = {o: match(a, b, o) for o in range(-reach, reach + 1)}
+        src = enlarge(plain.row(line * scale // grow), grow)
+        where = None
+        if d:
+            # the ground alone: no plane A pixel off the ground within reach
+            high = heights_of(d, line, left.w // scale)
+            far = args.range // scale + 2
+            free = [x for x in range(len(high)) if not any(high[max(0, x - far):x + far + 1])]
+            if len(free) < STRETCH:
+                continue
+            where = [x * scale + sx for x in free for sx in range(scale)]
+        score = {o: match_at(a, b, o, where) if d else match(a, b, o) for o in range(-reach, reach + 1)}
         best = max(score, key=score.get)
+        count["ground lines"] += 1
+        if d and (score[want] < MATCH or score[want] < score[best]):
+            count["ground lines missed"] += 1       # the game's messages lie over the ground, at screen depth
+            if args.verbose:
+                print("  frame %d line %d, ground: moved by %d (%.0f%%), expected %d (%.0f%%)"
+                      % (d.frame, line, best, score[best] * 100, want, score[want] * 100))
+            continue
         if score[want] < MATCH or score[want] < score[best]:
             fail("%s line %d: disparity is %d (%.1f%% match), expected %d (%.1f%%)"
                  % (name, line, best, score[best] * 100, want, score[want] * 100))
         # on a flat stretch of ground several offsets match equally well
         decided += list(score.values()).count(score[want]) == 1
         # each eye must also carry its own half of the disparity
-        src = enlarge(plain.row(line * scale // grow), grow)
         for eye, row in (("L", a), ("R", b)):
             shift = eye_shift(want, eye)
-            if match(src, row, shift) < MATCH:
+            if (match_at(src, row, shift, where) if d else match(src, row, shift)) < MATCH:
                 fail("%s line %d: eye %s is not the ordinary frame moved by %d" % (name, line, eye, shift))
-    if decided < DECIDED:
+    if decided < DECIDED and not d:
         fail("%s: only %d of %d lines have enough detail to measure" % (name, decided, SAMPLE))
     print("%s ok: %dx%d, disparity %d (top) to %d (bottom), %d of %d lines measured without a tie"
           % (name, left.w, left.h, disps[0], disps[-1], decided, SAMPLE))
@@ -158,6 +270,8 @@ def main():
     ap.add_argument("--range", type=int, default=0)
     ap.add_argument("--converge", type=int, default=0)
     ap.add_argument("--expect-flat", action="store_true")
+    ap.add_argument("--heights", metavar="DUMPS")
+    ap.add_argument("--verbose", action="store_true", help="with --heights: print the stretches that miss")
     args = ap.parse_args()
     if not os.path.isdir(args.dir):
         fail("%s is not a folder" % args.dir)
@@ -175,8 +289,24 @@ def main():
         fail("%s has right eye pictures without a left one" % args.dir)
     if not lefts:
         fail("no eye pictures in %s" % args.dir)
+    load, count = load_dumps(args.heights) if args.heights else None, collections.Counter()
     for path in lefts:
-        check_frame(path, args)
+        check_frame(path, args, load, count)
+    if not load:
+        return
+    raised, right = count["raised"], count["raised, right"]
+    print("buildings: %d stretches off the ground's depth, %d of them (%.1f%%) where they belong, %d at the ground's depth; "
+          "%d level with the ground, %d right; %d without detail; largest step %d sub-pixels"
+          % (raised, right, 100 * right / max(raised, 1), count["at the ground's depth"], count["level with the ground"],
+             count["level with the ground, right"], count["undecided"], count["largest step"]))
+    lines, missed = count["ground lines"], count["ground lines missed"]
+    print("ground beside them: %d lines, %d not where they belong" % (lines, missed))
+    if missed > (1 - HIT) * lines:
+        fail("too many ground lines are not where they belong")
+    if raised < MEASURED:
+        fail("only %d stretches of buildings to measure" % raised)
+    if right < HIT * raised:
+        fail("%d of %d stretches of buildings are not where they belong" % (raised - right, raised))
 
 
 if __name__ == "__main__":

@@ -46,6 +46,27 @@ static void test_clamping(void)
     CHECK(stereo_ground_disp(&under, 0) == 35);
 }
 
+/* Rows beyond the screen: the ground's line goes on, up to its limits. */
+static void test_rows(void)
+{
+    stereo_params p = { 432, 4, 20, 0 };                /* range 35 over 223 rows */
+    CHECK(STEREO_ROW_MIN == -64 && STEREO_ROW_MAX == 303 && STEREO_ROWS == 368);
+    CHECK(stereo_row_disp(&p, 223) == 0);
+    CHECK(stereo_row_disp(&p, 303) == -13);             /* 35*-80/223 = -12.56 */
+    CHECK(stereo_row_disp(&p, -64) == 45);              /* 35*287/223 = 45.04 */
+    CHECK(stereo_row_disp(&p, 304) == -13 && stereo_row_disp(&p, 40000) == -13);
+    CHECK(stereo_row_disp(&p, -65) == 45 && stereo_row_disp(&p, -40000) == 45);
+    p.converge = 50;
+    CHECK(stereo_row_disp(&p, 303) == -30);             /* 35*(-80/223 - 1/2) = -30.06 */
+    int16_t table[STEREO_ROWS];
+    stereo_row_table(&p, table);
+    for (int r = STEREO_ROW_MIN; r <= STEREO_ROW_MAX; r++) {
+        CHECK(table[r - STEREO_ROW_MIN] == stereo_row_disp(&p, r));
+        if (r >= 0 && r < STEREO_LINES)
+            CHECK(stereo_row_disp(&p, r) == stereo_ground_disp(&p, r));
+    }
+}
+
 static void test_eye_shift(void)
 {
     for (int d = -9; d <= 9; d++)
@@ -56,14 +77,17 @@ static void test_eye_shift(void)
 
 static void test_margin(void)
 {
-    stereo_params p = { 432, 4, 20, 0 };           /* largest shift 18 */
-    CHECK(stereo_margin_px(&p) == 6);
-    stereo_params wide = { 768, 4, 30, 0 };        /* largest shift 46 */
-    CHECK(stereo_margin_px(&wide) == 13);
-    /* 400*4*20/1000 = 32 sub-pixels of range, so the right eye's largest
-     * shift is 32 - 16 = 16: exactly 4 game pixels, plus the spare one */
-    stereo_params even = { 400, 4, 20, 0 };
-    CHECK(stereo_margin_px(&even) == 5);
+    stereo_params p = { 432, 4, 20, 0 };           /* row -64: 45, so the largest shift is 23 */
+    CHECK(stereo_margin_px(&p) == 7);
+    stereo_params wide = { 768, 4, 30, 0 };        /* 92*287/223 = 118.4: largest shift 59 */
+    CHECK(stereo_margin_px(&wide) == 16);
+    /* 388*4*20/1000 = 31 sub-pixels of range, and 31*287/223 = 39.9: the
+     * largest shift is 40 - 20 = 20, exactly 5 game pixels, plus the spare one */
+    stereo_params even = { 388, 4, 20, 0 };
+    CHECK(stereo_margin_px(&even) == 6);
+    /* converging at the top, the nearest row decides: 35*-303/223 = -47.6 */
+    stereo_params near = { 432, 4, 20, 100 };
+    CHECK(stereo_margin_px(&near) == 7);
 }
 
 /* Properties that must hold over the whole range of settings. */
@@ -79,13 +103,14 @@ static void test_sweep(void)
         int margin = stereo_margin_px(&p);
         int16_t table[STEREO_LINES];
         stereo_line_table(&p, table);
+        for (int l = 0; l < STEREO_LINES; l++)
+            CHECK(table[l] == stereo_ground_disp(&p, l));
         int most = 0;
-        for (int l = 0; l < STEREO_LINES; l++) {
-            int d = stereo_ground_disp(&p, l);
-            CHECK(table[l] == d);
+        for (int r = STEREO_ROW_MIN; r <= STEREO_ROW_MAX; r++) {
+            int d = stereo_row_disp(&p, r);
             /* farther up is never nearer */
-            if (l > 0)
-                CHECK(stereo_ground_disp(&p, l - 1) >= d);
+            if (r > STEREO_ROW_MIN)
+                CHECK(stereo_row_disp(&p, r - 1) >= d);
             /* the margin covers every shift */
             for (int eye = 0; eye < 2; eye++) {
                 int shift = abs(stereo_eye_shift(d, eye));
@@ -127,6 +152,7 @@ int main(void)
 {
     test_ground();
     test_clamping();
+    test_rows();
     test_eye_shift();
     test_margin();
     test_sweep();

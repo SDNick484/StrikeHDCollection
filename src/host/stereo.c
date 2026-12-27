@@ -9,7 +9,7 @@
 
 /* From the settings (stereo_widen), for the frames to come */
 static stereo_params par;
-static int16_t line_disp[STEREO_LINES];
+static int16_t line_disp[STEREO_LINES], row_disp[STEREO_ROWS];
 static int crop, ready;
 static uint32_t bare;                       /* 0 except in tests */
 
@@ -52,6 +52,7 @@ int stereo_widen(int ext, int max_ext, int pack_scale)
         par.width_px = 320 + 2 * (total - need);
     }
     stereo_line_table(&par, line_disp);
+    stereo_row_table(&par, row_disp);
     crop = margin;
     ready = 1;
     return total;
@@ -67,11 +68,22 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
     if (par.scale != (pack_scale ? pack_scale : PLAIN_SCALE)) return NULL;
     if (n > VDP_MAX_W || n - 2 * crop != par.width_px) return NULL;
     req = (vdp_stereo){ .scale = par.scale, .crop = crop, .line_disp = line_disp,
+                        .row_disp = row_disp, .row0 = STEREO_ROW_MIN, .rows = STEREO_ROWS,
                         .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH, .bare = bare };
     live = 1;
     live_scale = par.scale;
     live_w = par.width_px * par.scale;
     return &req;
+}
+
+void stereo_add_heights(vdp_world_plane *a, int (*heights)(const vdp_world_plane *, int16_t *, uint8_t *))
+{
+    enum { CELLS = (VDP_MAX_W / 8 + 2) * (VDP_H / 8 + 2) };     /* the widest view, scrolled off the cell grid */
+    static int16_t z[CELLS];
+    static uint8_t slope[CELLS];
+    int ok = heights && a->w > 0 && a->h > 0 && a->w <= CELLS / a->h && heights(a, z, slope);
+    a->z = ok ? z : NULL;
+    a->slope = ok ? slope : NULL;
 }
 
 /* ---------------- the window ---------------- */

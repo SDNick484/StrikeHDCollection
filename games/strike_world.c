@@ -390,6 +390,58 @@ static int cached_heights(const strike_cfg *c, const map_obj *m)
     return at;
 }
 
+/* The game takes its object list apart and builds it again as the view moves
+ * over the map. Now and then vblank comes in the middle of that: for a frame,
+ * buildings are still in the plane but not in the list, and would lie down and
+ * get up again. So when the walk finds fewer objects than in the frame before,
+ * a cell that is still drawn with the same entry keeps the height it had, for
+ * HOLD_FRAMES frames at most. Every cell counts for itself, and what it keeps
+ * is always a height that was once found, so nothing can outlast that. The
+ * frame before is the one with the next lower number; the host says when that
+ * is not enough (a state was loaded). All of this is the host's memory: the
+ * game sees nothing of it. */
+#define HOLD_FRAMES 2
+typedef struct {
+    int set, cx0, cy0, w, h;
+    uint64_t frame;
+    int objects;                                 /* in the list; while heights are kept, in the last one that was whole */
+    int cut;                                     /* fewer objects than that */
+    uint16_t cells[WMAX_W * WMAX_H];
+    int16_t z[WMAX_W * WMAX_H];
+    uint8_t slope[WMAX_W * WMAX_H], held[WMAX_W * WMAX_H];     /* held: for how many frames the height has been kept */
+} seen_frame;
+static seen_frame seen[2];
+static int seen_now;                             /* the last frame asked for; the other is the one before */
+
+static void keep_heights(const vdp_world_plane *o, int objects, int16_t *z, uint8_t *slope)
+{
+    if (o->w * o->h > WMAX_W * WMAX_H) return;
+    /* asked again for the same frame: compare with the same one before it */
+    if (!seen[seen_now].set || seen[seen_now].frame != g_frame) seen_now ^= 1;
+    seen_frame *now = &seen[seen_now];
+    const seen_frame *was = &seen[seen_now ^ 1];
+    int n = o->w * o->h, kept = 0;
+    now->set = 1;
+    now->frame = g_frame;
+    now->cx0 = o->cx0; now->cy0 = o->cy0; now->w = o->w; now->h = o->h;
+    now->cut = was->set && was->frame + 1 == g_frame && objects < was->objects;
+    memset(now->held, 0, sizeof now->held);
+    for (int k = 0; k < n && now->cut; k++) {
+        int i = o->cx0 + k % o->w - was->cx0, j = o->cy0 + k / o->w - was->cy0, q = j * was->w + i;
+        if (i < 0 || j < 0 || i >= was->w || j >= was->h) continue;
+        if (!was->z[q] || was->held[q] >= HOLD_FRAMES || was->cells[q] != o->cells[k]) continue;
+        if (z[k] == was->z[q] && slope[k] == was->slope[q]) continue;
+        z[k] = was->z[q];
+        slope[k] = was->slope[q];
+        now->held[k] = (uint8_t)(was->held[q] + 1);
+        kept = 1;
+    }
+    now->objects = kept ? was->objects : objects;
+    memcpy(now->cells, o->cells, (size_t)n * sizeof *now->cells);
+    memcpy(now->z, z, (size_t)n * sizeof *z);
+    memcpy(now->slope, slope, (size_t)n);
+}
+
 /* A renderer gets the height of a pixel from its row inside the cell (0..7,
  * 0 = the top row on screen) as
  *     height = slope ? z - row : z
@@ -401,14 +453,16 @@ static int cached_heights(const strike_cfg *c, const map_obj *m)
  * has two walls at different distances in one column. */
 int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *o, int16_t *z, uint8_t *slope)
 {
+    if (!o) { seen[0].set = seen[1].set = 0; return 0; }
     uint32_t lvl = mptr(c->level_ptr);
-    if (!overlay_painted || !lvl || !o || !o->cells) return 0;
-    if (lvl != hc_level || c != hc_cfg) { hc_n = hc_used = 0; hc_level = lvl; hc_cfg = c; }
+    if (!overlay_painted || !lvl || !o->cells) return 0;
+    if (lvl != hc_level || c != hc_cfg) { hc_n = hc_used = seen[0].set = seen[1].set = 0; hc_level = lvl; hc_cfg = c; }
     memset(z, 0, (size_t)(o->w * o->h) * sizeof *z);
     memset(slope, 0, (size_t)(o->w * o->h));
     /* the same walk as in strike_ws_world: a later object covers an earlier one */
     uint32_t a = mptr(c->obj_head);
-    for (int guard = 0; a && guard < 512; guard++, a = mptr(a)) {
+    int guard = 0;
+    for (; a && guard < 512; guard++, a = mptr(a)) {
         map_obj m;
         if (!obj_load(c, o, a, &m)) continue;
         int at = cached_heights(c, &m);
@@ -426,12 +480,15 @@ int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *o, int16_t *z,
             }
         }
     }
+    keep_heights(o, guard, z, slope);            /* all of the list: what of it is in view changes with the scroll */
     return 1;
 }
 
 /* Test: DS_ST_HEIGHTS=<existing dir> writes what strike_ws_heights() gives for
  * every playfield frame (DS_ST_HEIGHTS_EVERY=<n>: every nth) to heights_<frame>.bin,
- * with what tools/stereo_heights_check.py needs to check it. */
+ * with what tools/stereo_heights_check.py needs to check it. This runs at vblank,
+ * before the frame counter moves on, and --shot-every saves the picture after
+ * that: the dump has the picture's number, one more than g_frame here. */
 static int dump_every = 1;
 static const char *dump_dir(void)
 {
@@ -462,7 +519,9 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     static uint16_t otile[HC_CELLS];
     static uint32_t pixels[512];                 /* checksum of oopaque, to tell a change of the patterns */
     int n = o->w * o->h, nobj = 0, stale = 0, r[4];
-    if (g_frame % (unsigned)dump_every || !strike_ws_heights(c, o, z, slope)) return;
+    unsigned long long frame = g_frame + 1;
+    /* asked for in every frame, as in play with stereo on: what is kept depends on the frame before */
+    if (!strike_ws_heights(c, o, z, slope) || frame % (unsigned)dump_every) return;
 
     /* the same again without the cache, and the data it was made from */
     for (int k = 0; k < n; k++) { fz[k] = 0; tile[k] = 0; fslope[k] = opaque[k] = 0; base[k] = NO_BASE; owner[k] = -1; }
@@ -483,16 +542,17 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
         }
         nobj++;
     }
-    for (int k = 0; k < n; k++) stale += z[k] != fz[k] || slope[k] != fslope[k];
+    const seen_frame *now = &seen[seen_now];     /* z and slope include the heights that were kept; they are marked */
+    for (int k = 0; k < n; k++) stale += !now->held[k] && (z[k] != fz[k] || slope[k] != fslope[k]);
 
     char path[600];
-    snprintf(path, sizeof path, "%s/heights_%06llu.bin", dir, (unsigned long long)g_frame);
+    snprintf(path, sizeof path, "%s/heights_%06llu.bin", dir, frame);
     FILE *f = fopen(path, "wb");
     if (!f) return;
     valid_rect(c->overlay_rec, r);
-    int head[14] = { (int)g_frame, c->ground_kind == 0, o->w, o->h, o->cx0, o->cy0, o->ox, o->oy, r[0], r[1], r[2], r[3], nobj, stale };
-    fwrite("SHT3", 1, 4, f);
-    for (int i = 0; i < 14; i++) put(f, head[i], 4);
+    int head[15] = { (int)frame, c->ground_kind == 0, o->w, o->h, o->cx0, o->cy0, o->ox, o->oy, r[0], r[1], r[2], r[3], nobj, stale, now->cut };
+    fwrite("SHT5", 1, 4, f);
+    for (int i = 0; i < 15; i++) put(f, head[i], 4);
     for (int i = 0; i < nobj; i++) {
         const map_obj *m = &obj[i];
         int v[11] = { (int)m->a, (int)mptr(m->a + 8), (int)m->tm, (int)m->dm, m->x0, m->y0, m->x0 + m->w, m->y0 + m->h,
@@ -506,7 +566,18 @@ static void heights_dump(const strike_cfg *c, const vdp_world_plane *o, const ch
     for (int k = 0; k < n; k++) put(f, owner[k], 2);
     fwrite(slope, 1, (size_t)n, f);
     fwrite(opaque, 1, (size_t)n, f);
+    fwrite(now->held, 1, (size_t)n, f);
     uint32_t t = mptr(0xFF0004);                 /* the game's own 64x64 table of base lines */
     for (uint32_t k = 0; k < 64 * 64; k++) put(f, ms16(t + k * 2), 2);
+    for (int k = 0; k < n * 8; k++) {            /* the drawn cells' pixels, a byte for each row, bit 7 on the left */
+        uint16_t e = o->cells[k / 8];
+        int row = k % 8, bits = 0;
+        for (int x = 0; x < 8 && e != NONE; x++) {
+            int px = e & 0x0800 ? 7 - x : x, py = e & 0x1000 ? 7 - row : row;
+            uint8_t b = g_vram[(e & 0x7FF) * 32 + py * 4 + px / 2];
+            if (px & 1 ? b & 15 : b >> 4) bits |= 0x80 >> x;
+        }
+        put(f, bits, 1);
+    }
     fclose(f);
 }

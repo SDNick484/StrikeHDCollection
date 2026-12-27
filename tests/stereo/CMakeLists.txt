@@ -34,3 +34,9 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(test_sprtag PRIVATE -Wno-misleading-indentation)   # one-line helpers in cpu.h
 endif()
 set_tests_properties(stereo_sprtag PROPERTIES ENVIRONMENT "DS_SPRTAG=0")   # not forced on
+# The heights of the map's buildings, the same way.
+stereo_test(heights ${SRC_DIR}/../games/strike_world.c)
+target_include_directories(test_heights PRIVATE ${SRC_DIR} ${SRC_DIR}/runtime ${HW_DIR} ${SRC_DIR}/../games)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(test_heights PRIVATE -Wno-misleading-indentation -Wno-sign-compare)   # helpers in the headers
+endif()

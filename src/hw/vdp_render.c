@@ -47,6 +47,9 @@ static inline int tile_px(uint32_t tile, int x, int y)
 static uint32_t fa[VDP_H][VDP_MAX_W], fbuf_b[VDP_H][VDP_MAX_W], fs[VDP_H][VDP_MAX_W];
 static int8_t flvl[VDP_H][VDP_MAX_W];      /* shadow/highlight level per pixel */
 static const vdp_hd *cur_hd;
+/* Stereo with heights: how high above the ground each plane A pixel is */
+static int16_t fheight[VDP_H][VDP_MAX_W];
+#define H_SCREEN (-1)                      /* a Window pixel: at screen depth */
 
 /* Ref for name-table entry `ent` at pattern pixel (px, py) (already flipped). */
 static inline uint32_t mkref(uint16_t ent, int px, int py)
@@ -117,7 +120,7 @@ static void draw_world(uint32_t *out, int line, const vdp_world_plane *w, int x0
     }
 }
 
-static void draw_window(uint32_t *out, int line, int x0, int n, int W, int h40)
+static void draw_window(uint32_t *out, int16_t *height, int line, int x0, int n, int W, int h40)
 {
     int hp = (g_vreg[17] & 0x1F) * 16, right = g_vreg[17] & 0x80;
     int vp = (g_vreg[18] & 0x1F) * 8, down = g_vreg[18] & 0x80;
@@ -134,6 +137,7 @@ static void draw_window(uint32_t *out, int line, int x0, int n, int W, int h40)
         if (ent & 0x0800) px = 7 - px;
         if (ent & 0x1000) py = 7 - py;
         out[i] = mkref(ent, px, py);
+        if (height) height[i] = H_SCREEN;
     }
 }
 
@@ -292,8 +296,10 @@ static void compose_hd_lines(void *ctx, int l0, int l1)
     }
 }
 
+/* vdp_stereo.inc */
+static void stereo_heights(int16_t *out, int line, const vdp_world_plane *w, int x0, int n);
 static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal, const uint32_t *pal_s,
-                           const uint32_t *pal_h, int bgi, int sh);    /* vdp_stereo.inc */
+                           const uint32_t *pal_h, int bgi, int sh);
 
 void vdp_render(uint32_t *fb, int pitch, const vdp_render_opts *o)
 {
@@ -328,7 +334,9 @@ void vdp_render(uint32_t *fb, int pitch, const vdp_render_opts *o)
         else draw_plane(lb, line, 1, base_b, x0, n, W);
         if (o && o->world[0]) draw_world(la, line, o->world[0], x0, n);
         else draw_plane(la, line, 0, base_a, x0, n, W);
-        if (win) draw_window(la, line, x0, n, W, h40);
+        int16_t *lh = o && o->stereo && o->stereo->row_disp ? fheight[line] : NULL;
+        if (lh) stereo_heights(lh, line, o->world[0], x0, n);
+        if (win) draw_window(la, lh, line, x0, n, W, h40);
         draw_sprites(ls, line, x0, n, h40, limits, o ? o->wide_sprites : 0);
 
         for (int i = 0; i < n; i++) {
