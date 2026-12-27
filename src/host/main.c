@@ -452,6 +452,14 @@ static SDL_Texture *slot_tex[MENU_SLOTS];
 static int slot_known[MENU_SLOTS], slot_has[MENU_SLOTS];
 static char slot_when[MENU_SLOTS][32];
 
+/* Every state load goes through here: the machine is somewhere else now, so the
+ * next frame does not follow the last one, whatever its number says. */
+static int load_state(const uint8_t *in)
+{
+    if (game && game->ws_heights) game->ws_heights(NULL, NULL, NULL);
+    return cpu_state_load(in);
+}
+
 static void state_path(char *out, size_t n, int slot)
 {
     char dir[1024];
@@ -521,7 +529,7 @@ static int load_slot(int slot)
     }
     else if (n == 16 + cpu_state_size() && !memcmp(b, "DSHDSTATE", 9) && !SDL_strcmp((char *)b + 9, game->id))
         st = b + 16;
-    int ok = st && cpu_state_load(st);
+    int ok = st && load_state(st);
     SDL_free(b);
     if (ok) {
         if (aud) SDL_ClearAudioStream(aud);
@@ -943,7 +951,7 @@ static int mm_capture(uint32_t *out, int r[4])
 restore:
     sandbox = 0;
     sandbox_pad = 0;
-    cpu_state_load(st);
+    load_state(st);
     SDL_free(st);
     drain_sound();
     return ok;
@@ -1397,7 +1405,7 @@ static void rewind_record(void)                  /* after each frame: every 2nd 
 
 static int rewind_step(void)                     /* one step back; 0 at the start of the history */
 {
-    if (!rw_state || !rw_pop(rw_state) || !cpu_state_load(rw_state)) return 0;
+    if (!rw_state || !rw_pop(rw_state) || !load_state(rw_state)) return 0;
     drain_sound();
     on_vblank();                                 /* picture of the restored moment */
     return 1;
@@ -2800,7 +2808,7 @@ static int att_boot(int gi)
     att_on = 1;
     g_ws_ext = g_ws_win = 0;
     game_boot(g_games[gi]);
-    if (att.snap[gi] && !cpu_state_load(att.snap[gi])) { SDL_free(att.snap[gi]); att.snap[gi] = NULL; game_boot(g_games[gi]); }
+    if (att.snap[gi] && !load_state(att.snap[gi])) { SDL_free(att.snap[gi]); att.snap[gi] = NULL; game_boot(g_games[gi]); }
     return 1;
 }
 

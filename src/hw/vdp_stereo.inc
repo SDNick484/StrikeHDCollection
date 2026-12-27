@@ -96,6 +96,7 @@ static void stereo_map_heights(const stereo_job *J, int line, int eye, int32_t *
         present[i] = (uint8_t)stereo_shows(J->hd, fa[line][i], st->scale);
     }
     stereo_map_line(disp, present, J->n, st->scale, eye, st->crop, J->out_n, map);
+    stereo_close_seams(disp, present, J->n, st->scale, eye, st->crop, J->out_n, map);
     if (!J->sh || !cur_hd) return;
     /* With art, a pixel that shows nothing still has a say in the shadows (by
      * its priority, and by which of the two shadow colours is used): it keeps

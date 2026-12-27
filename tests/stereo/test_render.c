@@ -624,7 +624,8 @@ static void want_layers(int line, const vdp_stereo *st)
     for (int i = 0; i < HN; i++) want_disp[0][i] = st->line_disp[line];
 }
 
-/* The colour both rules give: the nearest pixel within a layer, the game's priority between layers. */
+/* The colour both rules give: the nearest pixel within a layer (in plane A, a pixel also reaches over a gap
+ * of 1 or 2 to a nearer one that it touches in the frame), and the game's priority between layers. */
 static uint32_t want_at(const vdp_stereo *st, int eye, int X)
 {
     int px[3] = { 0 }, S = st->scale, inside = X / S + st->crop;
@@ -636,6 +637,15 @@ static uint32_t want_at(const vdp_stereo *st, int eye, int X)
             if (X < at || X >= at + S) continue;
             best = want_disp[k][i];
             px[k] = want_px[k][i];
+        }
+        for (int i = inside - HCROP; i < inside + HCROP && k == 1 && st->row_disp; i++) {
+            if (i < 0 || i + 1 >= HN || !want_px[k][i] || !want_px[k][i + 1]) continue;
+            int far = want_disp[k][i] > want_disp[k][i + 1] ? i : i + 1;
+            int end = (i + 1 - st->crop) * S + stereo_eye_shift(want_disp[k][i], eye);
+            int next = (i + 1 - st->crop) * S + stereo_eye_shift(want_disp[k][i + 1], eye);
+            if (next - end > 2 || X < end || X >= next || want_disp[k][far] >= best) continue;
+            best = want_disp[k][far];
+            px[k] = want_px[k][far];
         }
     }
     for (int pri = 0x80; pri >= 0; pri -= 0x80)
@@ -825,6 +835,68 @@ static void test_holes(void)
     }
 }
 
+/* Nothing stands: plane A has no gap to close, and the eyes are those of a
+ * frame without heights, byte for byte. At depth 0 both are the ordinary frame. */
+static void test_flat(void)
+{
+    for (int S = 1; S <= 4; S++)
+        for (int depth = 0; depth < 2; depth++) {
+            busy_world(0);
+            memset(world.z, 0, sizeof world.z);
+            vdp_stereo st = tilted(S, 50);
+            if (!depth) { memset(ground, 0, sizeof ground); memset(rows, 0, sizeof rows); }
+            eyes e = render_world(&st, S, NULL);
+            vdp_stereo without = st;
+            without.row_disp = NULL;
+            eyes f = render_world(&without, S, NULL);
+            for (int eye = 0; eye < 2; eye++)
+                for (int y = 0; y < e.h; y++) {
+                    const uint32_t *p = e.fb[eye] + (size_t)y * (size_t)e.pitch;
+                    CHECK(!memcmp(p, f.fb[eye] + (size_t)y * (size_t)f.pitch, (size_t)e.w * sizeof *p));
+                    for (int X = 0; X < e.w && !depth; X++) CHECK(p[X] == low[y / S * VDP_MAX_W + HCROP + X / S]);
+                }
+            eyes_free(&e);
+            eyes_free(&f);
+        }
+}
+
+/* Two touching cells at different depths: up to 2 sub-pixels between them are
+ * closed with the farther one's colour, more is an edge with the ground in it. */
+static void test_seam(void)
+{
+    enum { S = 4, CX = 20, LINE = 104 };
+    static int16_t t[STEREO_ROWS];
+    const uint32_t col[2] = { vdp_color(g_cram[5]), vdp_color(g_cram[6]) }, floor = vdp_color(g_cram[7]);
+    for (int gap = 1; gap <= 3; gap++)
+        for (int far = 0; far < 2; far++)           /* which of the two cells */
+            for (int hole = 0; hole < 2; hole++) {  /* 1: the high cell's touching column is empty */
+                clear_scene();
+                empty_world();
+                solid_tile(1, 5); solid_tile(2, 6); solid_tile(3, 7);
+                int c = LINE / 8 * HW + CX + 2, high = far ? 0 : 1;
+                for (int k = 0; k < HW * HH; k++) world.cells[1][k] = (uint16_t)entry(3, 0, 0, 0);
+                for (int k = 0; k < 2; k++) world.cells[0][c + k] = (uint16_t)entry(1 + k, 0, 0, 0);
+                world.z[c + high] = 100;
+                if (hole)
+                    for (int y = 0; y < 8; y++) g_vram[(1 + high) * 32 + y * 4 + (high ? 0 : 3)] &= high ? 0x0F : 0xF0;
+                vdp_stereo st = tilted(S, 0);
+                /* rows above 150 are 2 * gap nearer: gap sub-pixels for each eye */
+                for (int r = 0; r < STEREO_ROWS; r++) t[r] = (int16_t)(r + STEREO_ROW_MIN < 150 ? 2 * gap : 0);
+                st.row_disp = t;
+                eyes e = render_world(&st, S, NULL);
+                int eye = far, a0, a1, b0, b1;      /* the eye in which they part */
+                run_of(&e, eye, LINE * S, col[0], &a0, &a1);
+                run_of(&e, eye, LINE * S, col[1], &b0, &b1);
+                CHECK(a0 >= 0 && b0 >= 0);
+                int left = gap > 2 ? gap : 0, holes = hole ? S + gap : left;
+                CHECK(b0 - a1 == holes);
+                for (int X = a1; X < b0; X++) CHECK(eye_at(&e, eye, X, LINE * S) == floor);
+                /* the farther cell grew, not the nearer one */
+                CHECK((far ? b1 - b0 : a1 - a0) == 8 * S + (hole ? 0 : gap - left));
+                eyes_free(&e);
+            }
+}
+
 /* Disparity never decides between layers: a high plane A that is nearer than
  * the ground stays under a high-priority plane B and a high-priority sprite. */
 static void test_near_but_below(void)
@@ -978,6 +1050,8 @@ int main(void)
     test_heights();
     test_building();
     test_holes();
+    test_flat();
+    test_seam();
     test_near_but_below();
     test_window();
     test_bare();

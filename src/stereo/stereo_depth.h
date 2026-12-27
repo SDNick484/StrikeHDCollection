@@ -49,4 +49,15 @@ void stereo_line_table(const stereo_params *p, int16_t out[STEREO_LINES]);
 /* Fill out[STEREO_ROWS] with stereo_row_disp for STEREO_ROW_MIN and the rows after it. */
 void stereo_row_table(const stereo_params *p, int16_t out[STEREO_ROWS]);
 
+/* A step in depth between two pixels that touch in the source pulls them apart in one eye. Up to this
+ * many sub-pixels it is a seam, a small step in one surface such as a slanted wall; wider, it is a real
+ * edge, beside which the layer below shows. */
+#define STEREO_SEAM_MAX 2
+
+/* Close the seams in a map that stereo_map_line (stereo_warp.h) made from the same arguments. Where source
+ * pixels i and i + 1 are both present and lie 1..STEREO_SEAM_MAX sub-pixels apart, the farther one's edge
+ * is repeated over the gap. As in stereo_map_line, something nearer that landed there stays. */
+void stereo_close_seams(const int16_t *disp, const uint8_t *present, int n, int scale, int eye,
+                        int crop_px, int out_n, int32_t *map);
+
 #endif

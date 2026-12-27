@@ -71,3 +71,20 @@ void stereo_row_table(const stereo_params *p, int16_t out[STEREO_ROWS])
     for (int i = 0; i < STEREO_ROWS; i++)
         out[i] = (int16_t)stereo_row_disp(p, STEREO_ROW_MIN + i);
 }
+
+void stereo_close_seams(const int16_t *disp, const uint8_t *present, int n, int scale, int eye,
+                        int crop_px, int out_n, int32_t *map)
+{
+    for (int i = 0; i + 1 < n; i++) {
+        if (disp[i] == disp[i + 1] || !present[i] || !present[i + 1])
+            continue;
+        int from = stereo_eye_shift(disp[i], eye), gap = stereo_eye_shift(disp[i + 1], eye) - from;
+        if (gap <= 0 || gap > STEREO_SEAM_MAX)
+            continue;
+        int next = (i + 1) * scale, first = disp[i] > disp[i + 1];
+        int d = disp[first ? i : i + 1], edge = first ? next - 1 : next;    /* of the farther one */
+        for (int X = next - crop_px * scale + from, end = X + gap; X < end; X++)
+            if (X >= 0 && X < out_n && (map[X] < 0 || d < disp[map[X] / scale]))
+                map[X] = edge;
+    }
+}

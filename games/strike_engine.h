@@ -200,7 +200,9 @@ int strike_ws_world(const strike_cfg *c, vdp_world_plane out[2], int ext_left, i
  * plane painted by the last strike_ws_world() call (same w, h, cx0, cy0 as that plane).
  * z[] gets the height at the cell's top row; slope[] is 1 where the height falls by one for each
  * pixel row further down inside the cell (a wall), and 0 where it is level (a roof, or flat).
- * Cells with nothing standing get 0, 0. Returns 0 when the planes are not available. */
+ * Cells with nothing standing get 0, 0. Returns 0 when the planes are not available.
+ * In a frame that finds the object list cut short, cells can keep the heights of the frame before,
+ * for two frames at most (see keep_heights). A call with overlay NULL forgets that frame. */
 int strike_ws_heights(const strike_cfg *c, const vdp_world_plane *overlay, int16_t *z, uint8_t *slope);
 
 /*

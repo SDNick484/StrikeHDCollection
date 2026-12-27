@@ -21,7 +21,13 @@ for each playfield frame, and checks in every file that:
   - an object keeps its heights while it is partly off screen (as long as the
     patterns it is drawn with stay the same: when it first comes into view the
     game can still be loading them);
-  - the cached heights equal freshly computed ones.
+  - the cached heights equal freshly computed ones;
+  - in the rare frame that finds the game's object list cut short, the heights
+    kept from the frame before are marked as such, none for more than
+    HOLD_FRAMES frames. The game's base lines without an object are
+    then counted, not compared, and have to stay a tiny share. With every
+    frame checked, a kept height equals the one of the frame before, in a cell
+    that is drawn the same.
 With --destroy it then plays the same flight again and, when a building stands
 on screen, writes into its object what the game writes when it is destroyed
 (the rubble's block, no height). Its heights must be gone from the next frame.
@@ -38,12 +44,14 @@ import subprocess
 import sys
 import tempfile
 
-HEAD = struct.Struct("<4s14i")
+HEAD = struct.Struct("<4s15i")
 OBJ = struct.Struct("<10iI")
 NO_BASE = -32768
 MAX_HEIGHT = 256          # a height this large is a depth byte that wrapped
 NOT_DRAWN_SHARE = 0.02    # of the base lines set, for a whole run
 NOT_DRAWN_FRAMES = 60     # for one object, without a break
+HOLD_FRAMES = 2           # as in games/strike_world.c
+SHORT_SHARE = 0.002       # of the base lines set, for a whole run
 
 Object = collections.namedtuple("Object", "a blk tm dm x0 y0 x1 y1 base_y flags pixels")
 
@@ -55,10 +63,10 @@ class Dump:
         with open(path, "rb") as f:
             data = f.read()
         head = HEAD.unpack_from(data)
-        if head[0] != b"SHT4":
+        if head[0] != b"SHT5":
             raise ValueError(f"{path}: not a heights dump")
         (self.frame, self.desert, self.w, self.h, self.cx0, self.cy0, self.ox, self.oy,
-         self.wy0, self.wx0, self.wy1, self.wx1, nobj, self.stale) = head[1:]
+         self.wy0, self.wx0, self.wy1, self.wx1, nobj, self.stale, self.cut) = head[1:]
         at = HEAD.size
         self.objects = [Object(*OBJ.unpack_from(data, at + i * OBJ.size)) for i in range(nobj)]
         at += nobj * OBJ.size
@@ -81,6 +89,7 @@ class Dump:
         self.owner = take("h", n)         # index into objects, -1 = none
         self.slope = take("B", n)
         self.opaque = take("B", n)
+        self.held = take("B", n)          # for how many frames z and slope have been kept, 0 = they are of this one
         self.table = take("h", 64 * 64)   # the game's own base lines, 0 = none
         self.shape = take("B", 8 * n)     # which pixels the plane's cells have: a byte for each row, bit 7 on the left
         if at != len(data):
@@ -122,6 +131,7 @@ class Checker:
         self.maps = collections.defaultdict(set)
         self.patterns = collections.defaultdict(set)
         self.waiting = {}                 # object not drawn yet -> frame since when
+        self.last = None                  # the dump before
 
     def fail(self, kind, text):
         self.errors[kind] += 1
@@ -133,10 +143,32 @@ class Checker:
         self.count["frames"] += 1
         if d.stale:
             self.fail("cache", f"frame {d.frame}: {d.stale} cells differ from fresh heights")
+        self.kept(d)
         self.table(d)
         self.pixels(d)
         self.aerials(d)
         self.objects(d)
+        self.last = d
+
+    def kept(self, d):
+        """The heights that are not of this frame."""
+        held = [k for k in range(d.w * d.h) if d.held[k]]
+        self.count["frames with a short object list"] += d.cut
+        self.count["cells that kept their height"] += len(held)
+        if held and not d.cut:
+            self.fail("kept", f"frame {d.frame}: {len(held)} cells kept, but the object list is whole")
+        if held and max(d.held) > HOLD_FRAMES:
+            self.fail("kept", f"frame {d.frame}: a height kept for {max(d.held)} frames")
+        p = self.last
+        if not p or p.frame + 1 != d.frame:
+            return
+        for k in held:
+            i, j = d.cx0 + k % d.w - p.cx0, d.cy0 + k // d.w - p.cy0
+            q = j * p.w + i
+            if not (0 <= i < p.w and 0 <= j < p.h) or \
+                    (p.cells[q], p.z[q], p.slope[q], p.held[q] + 1) != (d.cells[k], d.z[k], d.slope[k], d.held[k]):
+                self.fail("kept", f"frame {d.frame} cell {d.cx0 + k % d.w},{d.cy0 + k // d.w}: "
+                                  f"kept {d.z[k]}, which the frame before does not have there")
 
     def table(self, d):
         bad = collections.defaultdict(list)
@@ -153,6 +185,10 @@ class Checker:
                 self.count["base lines"] += 1
                 self.count["base lines set"] += game != 0
                 if game != (0 if b == NO_BASE else b):
+                    if d.cut and game:   # its object can be one of those the walk did not find
+                        self.count["base lines without their object"] += 1
+                        self.count["of them with pixels, height not kept"] += not d.held[k] and any(d.shape[k * 8:k * 8 + 8])
+                        continue
                     if game:
                         other.add(n)
                     bad[n].append(f"frame {d.frame} cell {d.cx0 + i},{d.cy0 + j}: used {b}, the game has {game}")
@@ -171,7 +207,7 @@ class Checker:
     def pixels(self, d):
         for k in range(d.w * d.h):
             z, s = d.z[k], d.slope[k]
-            if not z and not s:
+            if (not z and not s) or d.held[k]:
                 continue
             self.count["wall cells" if s else "level cells"] += 1
             where = f"frame {d.frame} cell {d.cx0 + k % d.w},{d.cy0 + k // d.w}"
@@ -186,7 +222,7 @@ class Checker:
             if z - 7 * s < 0:
                 self.fail("negative", f"{where}: z {z} slope {s}")
             below = k + d.w
-            if s and below < d.w * d.h and d.slope[below] and d.owner[below] == d.owner[k]:
+            if s and below < d.w * d.h and d.slope[below] and not d.held[below] and d.owner[below] == d.owner[k]:
                 same = d.base[below] == d.base[k]     # else two walls, one behind the other
                 self.count["wall joints" if same else "wall joints between two walls"] += 1
                 if same and d.z[below] != z - 8:
@@ -198,7 +234,7 @@ class Checker:
             for j in range(d.h - 1):
                 k = j * d.w + i
                 n, below = d.owner[k], k + d.w
-                if n < 0 or not d.opaque[k] or d.base[k] != NO_BASE:
+                if n < 0 or not d.opaque[k] or d.base[k] != NO_BASE or d.held[k] or d.held[below]:
                     continue
                 y0 = d.objects[n].y0 - d.cy0
                 above = range(y0 * d.w + i, k, d.w) if y0 >= 0 else None
@@ -216,7 +252,7 @@ class Checker:
     def objects(self, d):
         cells = [[] for _ in d.objects]
         for k, n in enumerate(d.owner):
-            if n >= 0:
+            if n >= 0 and not d.held[k]:
                 cells[n].append(k)
         for o, own in zip(d.objects, cells):
             if not own:
@@ -250,7 +286,9 @@ class Checker:
         both = self.full & self.partial
         for name in ("frames", "base lines", "base lines set", "level cells", "wall cells", "wall joints",
                      "wall joints between two walls", "aerial joints", "max height, with pixels", "base lines of objects not drawn yet",
-                     "object cells", "object cells, partly off screen", "objects worked out again"):
+                     "object cells", "object cells, partly off screen", "objects worked out again",
+                     "frames with a short object list", "cells that kept their height", "base lines without their object",
+                     "of them with pixels, height not kept"):
             print(f"  {name}: {c[name]}")
         print(f"  object states: {len(self.cells)}, seen both whole and partly off screen: {len(both)}")
         print(f"  objects whose tile map changed: {sum(len(v) > 1 for v in self.maps.values())}")
@@ -264,6 +302,9 @@ class Checker:
         if c["base lines of objects not drawn yet"] > NOT_DRAWN_SHARE * c["base lines set"]:
             self.fail("not drawn", f"{c['base lines of objects not drawn yet']} base lines left out, "
                                    f"of {c['base lines set']} set")
+        if c["base lines without their object"] > SHORT_SHARE * c["base lines set"]:
+            self.fail("short list", f"{c['base lines without their object']} base lines left out, "
+                                    f"of {c['base lines set']} set")
         if not both:
             self.fail("coverage", "no object was seen both whole and partly off screen")
         if self.errors:
