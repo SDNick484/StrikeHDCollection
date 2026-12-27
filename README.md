@@ -7,6 +7,7 @@ Native PC versions of the three Sega Genesis Strike games: *Desert Strike: Retur
 - **HD graphics packs**, with a one-click builder. The game extracts its own graphics, upscales them 4× with xBRZ (keeping dithered textures crisp), and loads the result.
 - **Status HUD**: armor, fuel, load, lives and ammo.
 - **CRT display** (Settings → Picture → CRT): the picture through [Lola Retro](https://github.com/zoran123456/lola-retro), a simulation of the whole analog TV chain, as a composite TV, an S-Video TV or an RGB monitor, flat or curved. Needs OpenGL and a graphics card. See `docs/16-crt.md`.
+- **Stereo 3D** (Settings → 3D): a side by side picture for XR glasses and 3D displays, with the battlefield receding into the screen and buildings standing up. Not yet tried on real hardware. See `docs/17-stereo.md`.
 - **Minimap and status HUD**: each in any corner and at any size. The minimap is the pause map, live, with the objectives (and, optionally, nearby enemy guns); LB / RB (Q / E) step through them like the pause menu.
 - **Pause menu**: save/load slots with thumbnails, full keyboard and gamepad rebinding, display, picture, audio and system settings.
 - **Cheats**: god mode, unlimited fuel, ammo and lives, campaign select.
