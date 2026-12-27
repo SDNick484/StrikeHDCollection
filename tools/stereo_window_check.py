@@ -23,6 +23,10 @@ All rectangles are in pixels of one half, which is half the window wide.
             in the HUD box if there is one. Use scaling = 3 in both, and
             minimap = 0, whose markers blink on the wall clock.
 
+--screen-shot T is tick T, counted from 0, taken after game frame T + 1 is drawn:
+for --eyes, use the capture numbered one more than the screenshot's tick (in a
+run that has not paused or rewound).
+
 Without --eyes, exchanged halves are not noticed. Without --plain, overlays
 that are too dark or too bright in both halves alike (blended twice) are not.
 

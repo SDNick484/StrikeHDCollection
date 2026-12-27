@@ -121,11 +121,11 @@ python3 -I tools/stereo_check.py check/shots --scale 4 --range 19 --converge 0 \
 
 `--range` is the bottom to top disparity in sub-pixels: 19 is the value for 4:3 at depth 50. With `--heights`, `--sprites LOG` measures the buildings with what a sprite can cover left out.
 
-**Sprite depths.** `--sprite-depths LOG` checks only the sprites, using the same log: each has a tag, each part is at its ground point's depth (or nearer, for a building behind the main part, which needs `--heights`), all of an object but its shadow has one depth, and the shadow of an object in the air moves as far as the object. It cannot be combined with `--sprites`. It needs a flight long enough to measure parts and shadows (the short input file above is too little). `tools/make_inputs.py` makes one; its later presses of Start pause the game, so take them out first:
+**Sprite depths.** `--sprite-depths LOG` checks only the sprites, using the same log: each has a tag, each part is at its ground point's depth (or nearer, for a building behind the main part, which needs `--heights`), all of an object but its shadow has one depth, and the shadow of an object in the air moves as far as the object. It cannot be combined with `--sprites`. It needs a flight long enough to measure parts and shadows (the short input file above is too little). `tools/make_inputs.py` makes one; its presses of Start after the playfield is up (frame 629) pause the game, so take them out first:
 
 ```sh
 python3 tools/make_inputs.py 1 check/fly.txt 6000
-awk '$1 > 900 && $2 == "S" { print $1 " "; next } { print }' check/fly.txt > check/flight.txt
+awk '$1 > 650 && $2 == "S" { print $1 " "; next } { print }' check/fly.txt > check/flight.txt
 rm -f check/shots/* check/dumps/*
 XDG_DATA_HOME="$PWD/check" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
   DS_ST_HEIGHTS=check/dumps DS_ST_HEIGHTS_EVERY=30 DS_SPRTAG=1 DS_SPRTAG_LOG=check/sprites.log \
@@ -147,6 +147,6 @@ rm -rf check
 
 **Sprite tags.** `tools/stereo_tags_check.py LOG` reads a `DS_SPRTAG_LOG` made with `DS_SPRTAG=1` (by the game, or by `ds_test`, which needs `-DDS_BUILD_TESTS=ON`). `tools/make_inputs.py` makes inputs that fly around.
 
-**Window.** `tools/stereo_window_check.py` checks a `--screen-shot` of the split window: the picture in each half and the overlays in both.
+**Window.** `tools/stereo_window_check.py` checks a `--screen-shot` of the split window: the picture in each half and the overlays in both. The screenshot of tick `N - 1` shows the same frame as `--shot-every`'s `frame_N`, in a run that has not paused or rewound.
 
 `tools/lockstep_suite.sh build` checks that the recompiled games, with their patches, still match the reference emulator.

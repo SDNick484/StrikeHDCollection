@@ -183,7 +183,7 @@ static unsigned sandbox_pad;                /* buttons held during hidden frames
 static int active_pack_scale(void) { return g_set.hd_graphics && hdfb_mem ? hdpack_scale() : 0; }
 
 static const game_module *pic_game;         /* the game whose frame fb holds, NULL before its first */
-static int pic_stale;                       /* widescreen or stereo settings changed since that frame */
+static int pic_stale;                       /* stereo, or widescreen with stereo on, changed since that frame */
 static void render_picture(int play, int again);
 
 static void on_vblank(void)
@@ -681,7 +681,10 @@ static void apply_ws(void)
     ropts.ext_left = ropts.ext_right = ext;
     static int was[4];
     int now[4] = { ext, stereo_on(), stereo_on() ? g_set.stereo_depth : 0, stereo_on() ? g_set.stereo_converge : 0 };
-    if (memcmp(was, now, sizeof now)) { memcpy(was, now, sizeof now); pic_stale = 1; }
+    if (memcmp(was, now, sizeof now)) {
+        if (now[1] || was[1]) pic_stale = 1;    /* stereo on or just off; without it the halted picture stays */
+        memcpy(was, now, sizeof now);
+    }
 }
 
 /* Edition presets: picking one sets the per-feature options; changing one

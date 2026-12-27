@@ -16,7 +16,9 @@
  * nearer. main_part[i] is 1 for the entries of the group's main part, which alone decides what the group has
  * to come nearer for. It is the part with the highest number, whatever its size: the games keep the parts of
  * an object in fixed places, first what turns on top (a rotor, a turret), then the body. By size it would
- * change with the frames of the animation, and the object would shake. */
+ * change with the frames of the animation, and the object would shake. That the highest number is the body
+ * has been seen only on objects of two parts (helicopters and turreted vehicles): an object of three or more
+ * could pick another part. */
 void stereo_sprites(const spr_tag *t, const uint8_t *set, int n, const int16_t *row_disp,
                     int16_t *disp, uint8_t *group, uint8_t *main_part);
 
