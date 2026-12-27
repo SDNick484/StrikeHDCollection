@@ -50,6 +50,10 @@ static const vdp_hd *cur_hd;
 /* Stereo with heights: how high above the ground each plane A pixel is */
 static int16_t fheight[VDP_H][VDP_MAX_W];
 #define H_SCREEN (-1)                      /* a Window pixel: at screen depth */
+/* Stereo with depths for sprites: which sprite drew each pixel, by its place
+ * in the drawing order, and for each place the table entry and the bottom row */
+static uint8_t fsprite[VDP_H][VDP_MAX_W];
+static struct { int entry, bottom; } drawn[VDP_SPRITES];
 
 /* Ref for name-table entry `ent` at pattern pixel (px, py) (already flipped). */
 static inline uint32_t mkref(uint16_t ent, int px, int py)
@@ -146,10 +150,10 @@ static int window_active(void)
     return (g_vreg[17] & 0x9F) != 0 || (g_vreg[18] & 0x9F) != 0;
 }
 
-static void draw_sprites(uint32_t *out, int line, int x0, int n, int h40, int limits, int wide)
+static void draw_sprites(uint32_t *out, uint8_t *which, int line, int x0, int n, int h40, int limits, int wide)
 {
     uint32_t sat = h40 ? (g_vreg[5] & 0x7E) << 9 : (g_vreg[5] & 0x7F) << 9;
-    int max_spr = h40 ? 80 : 64;
+    int max_spr = h40 ? VDP_SPRITES : 64;
     int max_line = h40 ? 20 : 16;
     int max_dots = h40 ? 320 : 256;
     int link = 0, count = 0, dots = 0, any_drawn = 0;
@@ -161,6 +165,7 @@ static void draw_sprites(uint32_t *out, int line, int x0, int n, int h40, int li
         uint16_t s = vw(e + 2), t = vw(e + 4);
         int x = wide ? (int16_t)vw(e + 6) : (int)(vw(e + 6) & 0x1FF);
         int w = ((s >> 10) & 3) + 1, h = ((s >> 8) & 3) + 1;
+        if (which) { drawn[k].entry = link; drawn[k].bottom = y - 128 + h * 8 - 1; }
         link = s & 0x7F;
         if (ly >= y && ly < y + h * 8) {
             if (limits && ++count > max_line) break;
@@ -181,7 +186,10 @@ static void draw_sprites(uint32_t *out, int line, int x0, int n, int h40, int li
                     uint32_t r = mkref((uint16_t)((t & 0xF800) | tile), cx & 7, ty & 7);
                     /* A pixel transparent in the original can still be
                      * opaque in replacement art: claim it if free. */
-                    if (LR_IDX(r) || (!out[i] && cur_hd && cur_hd->tile[tile])) out[i] = r;
+                    if (LR_IDX(r) || (!out[i] && cur_hd && cur_hd->tile[tile])) {
+                        out[i] = r;
+                        if (which) which[i] = (uint8_t)k;
+                    }
                 }
             }
             if (limits) { dots += w * 8; if (dots >= max_dots) break; }
@@ -337,7 +345,8 @@ void vdp_render(uint32_t *fb, int pitch, const vdp_render_opts *o)
         int16_t *lh = o && o->stereo && o->stereo->row_disp ? fheight[line] : NULL;
         if (lh) stereo_heights(lh, line, o->world[0], x0, n);
         if (win) draw_window(la, lh, line, x0, n, W, h40);
-        draw_sprites(ls, line, x0, n, h40, limits, o ? o->wide_sprites : 0);
+        int depths = o && o->stereo && o->stereo->spr_disp && o->stereo->spr_group;
+        draw_sprites(ls, depths ? fsprite[line] : NULL, line, x0, n, h40, limits, o ? o->wide_sprites : 0);
 
         for (int i = 0; i < n; i++) {
             uint8_t a = c8(la[i]), b = c8(lb[i]), s = c8(ls[i]);

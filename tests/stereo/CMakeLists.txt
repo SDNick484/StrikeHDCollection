@@ -24,8 +24,9 @@ stereo_test(depth ${STEREO_DIR}/stereo_depth.c)
 stereo_test(warp ${STEREO_DIR}/stereo_warp.c ${STEREO_DIR}/stereo_depth.c)
 # The real renderer, which includes the composition (vdp_stereo.inc); the
 # test stands in for the rest of the hardware model.
-stereo_test(render ${HW_DIR}/vdp_render.c ${STEREO_DIR}/stereo_warp.c ${STEREO_DIR}/stereo_depth.c)
-target_include_directories(test_render PRIVATE ${HW_DIR})
+stereo_test(render ${HW_DIR}/vdp_render.c ${STEREO_DIR}/stereo_warp.c ${STEREO_DIR}/stereo_depth.c
+    ${STEREO_DIR}/stereo_sprites.c)
+target_include_directories(test_render PRIVATE ${HW_DIR} ${HW_DIR}/..)
 # The sprite tags, with the hardware model and the games stood in for by the test.
 set(SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 stereo_test(sprtag ${SRC_DIR}/runtime/sprtag.c)

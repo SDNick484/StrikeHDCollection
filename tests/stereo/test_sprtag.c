@@ -186,7 +186,7 @@ static void test_off(void)
     spr_tag_commit();
     CHECK(!has(0));
 
-    /* Tags from before a gap do not come back, neither the current ones ... */
+    /* Tags from before a gap do not come back: not the current ones, */
     spr_tag_direct(1, 1, OBJ, PART);
     CHECK(has(0));
     g_sprtag_on = 0;
@@ -194,13 +194,94 @@ static void test_off(void)
     spr_tag_direct(1, 1, OBJ, PART);
     g_sprtag_on = 1;
     CHECK(!has(0));
-    /* ... nor those that wait for the copy. */
+    /* and not those that wait for the copy. */
     spr_tag_buffered(OBJ, PART, BUFFER + 8);
     g_sprtag_on = 0;
     spr_tag_commit();
     g_sprtag_on = 1;
     spr_tag_commit();
     CHECK(!has(0));
+    /* Off and on again with nothing emitted in between (a menu over the halted game): they still hold. */
+    spr_tag_direct(1, 1, OBJ, PART);
+    g_sprtag_on = 0;
+    g_sprtag_on = 1;
+    CHECK(has(0));
+}
+
+/* The tags kept beside a state come back with it, those that wait for the copy too. */
+static void test_keep(void)
+{
+    static uint8_t kept[16384], none[16384];
+    CHECK(sprtag_size() > 0 && sprtag_size() <= sizeof kept);
+    setup();
+    entry(ram, BUFFER, 1);
+    entry(g_vram, TABLE, 0);
+    entry(g_vram, TABLE, 1);
+    spr_tag_direct(1, 1, OBJ, PART);
+    spr_tag_buffered(OBJ, PART, BUFFER + 2 * 8);
+    CHECK(has(0) && !has(1));
+    sprtag_save(kept);
+    CHECK(has(0) && !has(1));                      /* keeping changes nothing */
+    sprtag_reset();
+    sprtag_save(none);
+    CHECK(!has(0));
+    sprtag_load(kept);
+    CHECK(has(0) && !has(1));
+    spr_tag_commit();
+    CHECK(!has(0) && has(1));
+    sprtag_load(none);                             /* replaces, does not add */
+    CHECK(!has(0) && !has(1));
+    spr_tag_commit();
+    CHECK(!has(0) && !has(1));
+
+    /* a state from while tagging was off has none, not those from before */
+    sprtag_load(kept);
+    g_sprtag_on = 0;
+    sprtag_save(none);
+    g_sprtag_on = 1;
+    sprtag_load(none);
+    CHECK(!has(0));
+    /* and loading ends the gap: the tags are not thrown away as if from before it */
+    g_sprtag_on = 0;
+    CHECK(!has(0));
+    g_sprtag_on = 1;
+    sprtag_load(kept);
+    CHECK(has(0));
+}
+
+/* Only what the list of the table reaches is drawn. */
+static void test_drawn(void)
+{
+    spr_tag t[80];
+    uint8_t set[80];
+    setup();
+    static const int link[5] = { 3, 0, 1, 2, 0 };   /* 0, 3, 2, 1; not 4 */
+    for (int i = 0; i < 5; i++) {
+        entry(g_vram, TABLE, i);
+        g_vram[TABLE + i * 8 + 3] = (uint8_t)link[i];
+        spr_tag_direct(1, (uint32_t)i + 1, OBJ, PART);
+        CHECK(has(i));
+    }
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i < 4));
+    CHECK(t[1].obj == OBJ && t[1].part == PART && t[1].gy == t[3].gy);
+    g_vram[TABLE + 3 * 8 + 3] = 100;                /* a link out of the table ends the list */
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0 || i == 3));
+    g_vram[TABLE + 3] = 70;                         /* an entry without a tag does not end it */
+    g_vram[TABLE + 70 * 8 + 3] = 1;
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0 || i == 1));
+    g_vreg[12] = 0;                                 /* the narrow mode's table has 64 entries */
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(set[i] == (i == 0));
+    g_vreg[12] = 0x81;
+    g_vram[TABLE + 1 * 8 + 3] = 1;                  /* a list that never ends */
+    sprtag_drawn(t, set);
+    CHECK(set[0] && set[1] && !set[2]);
+    g_sprtag_on = 0;
+    sprtag_drawn(t, set);
+    for (int i = 0; i < 80; i++) CHECK(!set[i]);
 }
 
 static void test_io_address(void)
@@ -221,6 +302,8 @@ int main(void)
     test_pending();
     test_reset();
     test_off();
+    test_keep();
+    test_drawn();
     test_io_address();
     puts("sprtag: ok");
     return 0;

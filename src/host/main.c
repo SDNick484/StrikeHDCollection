@@ -457,7 +457,23 @@ static char slot_when[MENU_SLOTS][32];
 static int load_state(const uint8_t *in)
 {
     if (game && game->ws_heights) game->ws_heights(NULL, NULL, NULL);
+    sprtag_reset();
     return cpu_state_load(in);
+}
+
+/* A state to come back to in this run, in memory only: with the sprite tags,
+ * so that the picture made from it has its sprites at their depths at once. */
+static size_t moment_size(void) { return cpu_state_size() + sprtag_size(); }
+static void moment_save(uint8_t *out)
+{
+    cpu_state_save(out);
+    sprtag_save(out + cpu_state_size());
+}
+static int moment_load(const uint8_t *in)
+{
+    if (!load_state(in)) return 0;
+    sprtag_load(in + cpu_state_size());
+    return 1;
 }
 
 static void state_path(char *out, size_t n, int slot)
@@ -900,10 +916,9 @@ static void drain_sound(void)
 static int mm_capture(uint32_t *out, int r[4])
 {
     const game_mm_view *v = game->mm_view;
-    size_t n = cpu_state_size();
-    uint8_t *st = SDL_malloc(n);
+    uint8_t *st = SDL_malloc(moment_size());
     if (!st) return 0;
-    cpu_state_save(st);
+    moment_save(st);
     uint32_t sa = v->sentinel & 0xFFFF;
     g_ram[sa] = (uint8_t)~(v->sentinel_val >> 8);
     g_ram[(sa + 1) & 0xFFFF] = (uint8_t)~v->sentinel_val;
@@ -951,7 +966,7 @@ static int mm_capture(uint32_t *out, int r[4])
 restore:
     sandbox = 0;
     sandbox_pad = 0;
-    load_state(st);
+    moment_load(st);
     SDL_free(st);
     drain_sound();
     return ok;
@@ -1399,13 +1414,13 @@ static uint8_t *rw_state;
 static void rewind_record(void)                  /* after each frame: every 2nd frame */
 {
     if (!g_set.rewind || !rw_state || g_frame & 1) return;
-    cpu_state_save(rw_state);
+    moment_save(rw_state);
     rw_push(rw_state);
 }
 
 static int rewind_step(void)                     /* one step back; 0 at the start of the history */
 {
-    if (!rw_state || !rw_pop(rw_state) || !load_state(rw_state)) return 0;
+    if (!rw_state || !rw_pop(rw_state) || !moment_load(rw_state)) return 0;
     drain_sound();
     on_vblank();                                 /* picture of the restored moment */
     return 1;
@@ -3836,6 +3851,7 @@ static int start_game(int gi)
     for (int i = 0; i < MENU_SLOTS; i++) slot_known[i] = 0;
     user_paused = 0;
     game_boot(game);
+    sprtag_reset();
     if (extracting) {
         hdpack_unload();
         SDL_snprintf(dump_dir, sizeof dump_dir, "%shd_dump/%s/", pref, game->id);
@@ -4008,7 +4024,7 @@ int main(int argc, char **argv)
     else if (input_layout_migrated()) { input_save(controls_path); layout_note = 1; }
     SDL_snprintf(stats_path, sizeof stats_path, "%sstats.ini", pref);
     stats_load(stats_path);
-    rw_init(cpu_state_size(), 48u << 20);
+    rw_init(moment_size(), 48u << 20);
     SDL_snprintf(amiga_dir, sizeof amiga_dir, "%samiga", pref);
     SDL_snprintf(music_dir, sizeof music_dir, "%smusic/", pref);
     write_music_readme();
@@ -4075,7 +4091,7 @@ int main(int argc, char **argv)
     g_music_hook = host_music_hook;
     g_damage_hook = host_damage_hook;
     g_fire_hook = host_fire_hook;
-    rw_state = SDL_malloc(cpu_state_size());
+    rw_state = SDL_malloc(moment_size());
 
     win = SDL_CreateWindow(APP_TITLE, g_set.window_w, g_set.window_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     /* Renderer is selected at launch. Environment setting SDL_RENDER_DRIVER
