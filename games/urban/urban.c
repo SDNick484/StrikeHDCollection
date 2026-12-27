@@ -9,6 +9,7 @@ static int ws_active(void) { return strike_ws_active(0x13CC, 0x13CA, 0); }
 /* Ultrawide painter addresses (see strike_engine.h, docs/07-widescreen.md) */
 static const strike_cfg wcfg = { 0xFF4542, 1, 0x68, 0xFF4690, 0xFF1382, 0xFF132A, 1, 0xFF4998, 0x48, 1, 0x0001 };
 static int ws_world(vdp_world_plane out[2], int l, int r) { return strike_ws_world(&wcfg, out, l, r); }
+static int ws_heights(const vdp_world_plane *o, int16_t *z, uint8_t *slope) { return strike_ws_heights(&wcfg, o, z, slope); }
 
 /* Player status for the HUD (docs/10-status-hud.md) */
 static const strike_hud_cfg hcfg = { 0xFF49B4, 0x2C, 0xFF1060, 0xFF10D6, 0xFF10E8, 0xFF10DA, 0xFF10DE, 0xFF1245, 0, 0x34, 0x22, 0xFF1382 };
@@ -46,6 +47,7 @@ const game_module game_urban = {
     .ws_max_ext = 272,              /* > 56 px: planes painted from map data, 16-bit sprite X */
     .ws_active = ws_active,
     .ws_world = ws_world,
+    .ws_heights = ws_heights,
     .hud = hud,
     .tour = tour,
     .cheats = cheats,
