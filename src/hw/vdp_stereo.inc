@@ -4,9 +4,10 @@
  *
  * For each eye, every line of the three layer buffers is moved by its
  * disparity at sub-pixel scale (plane A pixel by pixel, when its heights are
- * known), and the layers are then combined in the game's own priority order:
- * disparity never decides which layer wins. The ordinary frame and the HD
- * frame are neither read nor changed.
+ * known, and every sprite by its own depth, when that is known), and the
+ * layers are then combined in the game's own priority order: disparity never
+ * decides which layer wins. The ordinary frame and the HD frame are neither
+ * read nor changed.
  */
 #include "stereo_warp.h"
 #include "stereo_depth.h"
@@ -24,6 +25,7 @@ typedef struct {
     int n, out_n;                           /* source pixels, output sub-pixels */
     const uint32_t *pal, *pal_s, *pal_h;    /* normal, shadow, highlight */
     int bgi, sh;
+    int16_t spr[VDP_SPRITES];               /* disparity of each sprite, by its place in the drawing order */
 } stereo_job;
 
 /* The colour of three layer pixels without art, and their shadow/highlight
@@ -83,6 +85,20 @@ static int stereo_shows(const vdp_hd *hd, uint32_t v, int S)
     return 0;
 }
 
+/* The ground's disparity on any row, on the screen or not. */
+static int stereo_ground(const vdp_stereo *st, int row)
+{
+    if (!st->row_disp) return st->line_disp[row < 0 ? 0 : row >= VDP_H ? VDP_H - 1 : row];
+    row -= st->row0;
+    return st->row_disp[row < 0 ? 0 : row >= st->rows ? st->rows - 1 : row];
+}
+
+static int stereo_plane_a(const vdp_stereo *st, int line, int i)
+{
+    if (!st->row_disp) return st->line_disp[line];
+    return fheight[line][i] == H_SCREEN ? 0 : stereo_ground(st, line + fheight[line][i]);
+}
+
 /* The map of a plane A line whose pixels have different depths. */
 static void stereo_map_heights(const stereo_job *J, int line, int eye, int32_t *map)
 {
@@ -90,8 +106,7 @@ static void stereo_map_heights(const stereo_job *J, int line, int eye, int32_t *
     int16_t disp[VDP_MAX_W];
     uint8_t present[VDP_MAX_W];
     for (int i = 0; i < J->n; i++) {
-        int h = fheight[line][i], r = line + h - st->row0;
-        disp[i] = h == H_SCREEN ? 0 : st->row_disp[r < 0 ? 0 : r >= st->rows ? st->rows - 1 : r];
+        disp[i] = (int16_t)stereo_plane_a(st, line, i);
         /* a near pixel with nothing in it must not hide a far one */
         present[i] = (uint8_t)stereo_shows(J->hd, fa[line][i], st->scale);
     }
@@ -106,6 +121,79 @@ static void stereo_map_heights(const stereo_job *J, int line, int eye, int32_t *
     stereo_map_line(disp, present, J->n, st->scale, eye, st->crop, J->out_n, rest);
     for (int X = 0; X < J->out_n; X++)
         if (map[X] < 0) map[X] = rest[X];
+}
+
+/* A sprite pixel that changes the colour below it instead of having one. */
+static int stereo_operator(const stereo_job *J, uint32_t v) { return J->sh && LR_PAL(v) == 3 && LR_IDX(v) >= 14; }
+
+/* The map of a sprite line. Where two sprites land on the same place, the
+ * game's drawing order decides, not the depth. */
+static void stereo_map_sprites(const stereo_job *J, int line, int eye, int32_t *map)
+{
+    const int S = J->st->scale;
+    uint8_t rank[VDP_MAX_W];
+    for (int X = 0; X < J->out_n; X++) map[X] = -1;
+    for (int i = 0; i < J->n; i++) {
+        uint32_t v = fs[line][i];
+        if (!v) continue;
+        rank[i] = fsprite[line][i];
+        /* only has a say in the shadows, as in stereo_map_heights: after all that show */
+        if (!stereo_operator(J, v) && !stereo_shows(J->hd, v, S)) rank[i] += VDP_SPRITES;
+        int X = (i - J->st->crop) * S + stereo_eye_shift(J->spr[fsprite[line][i]], eye);
+        for (int sx = 0; sx < S; sx++, X++)
+            if (X >= 0 && X < J->out_n && (map[X] < 0 || rank[i] < rank[map[X] / S])) map[X] = i * S + sx;
+    }
+}
+
+/* The opaque sub-pixels of a layer pixel, one bit each. */
+static unsigned stereo_texels(const stereo_job *J, uint32_t v)
+{
+    const int S = J->st->scale;
+    if (!(v & LR_TILED && J->hd->tile[LR_TILE(v)])) return LR_IDX(v) ? 0xFFFF : 0;
+    hd_layer L;
+    uint32_t c;
+    unsigned bits = 0;
+    hd_prep(v, S, J->pal, &L);
+    for (int k = 0; k < S * S; k++) bits |= (unsigned)hd_get(&L, k % S, k / S, &c) << k;
+    return bits;
+}
+
+/* 1 if a sprite pixel shows over something of plane A. */
+static int stereo_over_a(const stereo_job *J, uint32_t vs, uint32_t va, uint32_t vb)
+{
+    int op = stereo_operator(J, vs);        /* acts on what shows below it, whatever its own priority */
+    unsigned over = stereo_texels(J, va);
+    if (!op) over &= stereo_texels(J, vs);
+    if (!over || (!op && vs & LR_PRI)) return over != 0;
+    if (va & LR_PRI) return op;
+    return (over & ~(vb & LR_PRI ? stereo_texels(J, vb) : 0)) != 0;
+}
+
+/* The depth of every sprite: the nearest of the table entries that its group
+ * is drawn from, or of the plane A pixels that its main part shows over. The
+ * game draws the helicopter over buildings taller than it flies, and it must
+ * not look sunk into them. This looks at the whole frame, so it runs before
+ * the lines are shared out. */
+static void stereo_sprite_depths(stereo_job *J)
+{
+    const vdp_stereo *st = J->st;
+    int near[256];
+    for (int g = 0; g < 256; g++) near[g] = INT16_MAX;
+    for (int line = 0; line < VDP_H; line++)
+        for (int i = 0; i < J->n; i++) {
+            uint32_t vs = fs[line][i], va = fa[line][i];
+            if (!vs) continue;
+            int e = drawn[fsprite[line][i]].entry, g = st->spr_group[e];
+            if (!g) continue;
+            if (st->spr_disp[e] < near[g]) near[g] = st->spr_disp[e];
+            if (!va || (st->spr_main && !st->spr_main[e])) continue;
+            int d = stereo_plane_a(st, line, i);
+            if (d < near[g] && stereo_over_a(J, vs, va, fbuf_b[line][i])) near[g] = d;
+        }
+    for (int k = 0; k < VDP_SPRITES; k++) {
+        int e = drawn[k].entry, g = st->spr_group[e], d = g ? st->spr_disp[e] : stereo_ground(st, drawn[k].bottom);
+        J->spr[k] = (int16_t)(near[g] < d ? near[g] : d);
+    }
 }
 
 /* Tests: mark the sub-pixels for which no column was rendered. A place where
@@ -131,6 +219,7 @@ static void compose_stereo_line(const stereo_job *J, int line, int eye)
     uint8_t present[VDP_MAX_W];
     for (int i = 0; i < J->n; i++) disp[i] = J->st->line_disp[line];
     for (int k = 0; k < 3; k++) {
+        if (k == 0 && J->st->spr_disp && J->st->spr_group) { stereo_map_sprites(J, line, eye, map[k]); continue; }
         if (k == 1 && J->st->row_disp) { stereo_map_heights(J, line, eye, map[k]); continue; }
         for (int i = 0; i < J->n; i++) present[i] = src[k][i] != 0;
         stereo_map_line(disp, present, J->n, S, eye, J->st->crop, J->out_n, map[k]);
@@ -212,8 +301,9 @@ static void compose_stereo(const vdp_render_opts *o, int n, const uint32_t *pal,
     if (st->row_disp && st->rows < 1) return;
     if (st->crop < 0 || st->crop >= n - st->crop) return;
     stereo_job job = { st, cur_hd ? cur_hd : &stereo_no_pack, n, (n - 2 * st->crop) * st->scale,
-                       pal, pal_s, pal_h, bgi, sh };
+                       pal, pal_s, pal_h, bgi, sh, { 0 } };
     if (st->pitch < job.out_n) return;
+    if (st->spr_disp && st->spr_group) stereo_sprite_depths(&job);
     if (o->parallel) o->parallel(compose_stereo_lines, &job, VDP_H);
     else compose_stereo_lines(&job, 0, VDP_H);
 }

@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "stereo.h"
 #include "stereo_depth.h"
+#include "stereo_sprites.h"
 
 #define PLAIN_SCALE 4                       /* sub-pixels per game pixel without an HD pack */
 #define EYE_PITCH   (VDP_MAX_W * 4)         /* the widest picture at the largest scale */
@@ -10,6 +11,8 @@
 /* From the settings (stereo_widen), for the frames to come */
 static stereo_params par;
 static int16_t line_disp[STEREO_LINES], row_disp[STEREO_ROWS];
+static int16_t spr_disp[VDP_SPRITES];       /* of this frame's sprite table */
+static uint8_t spr_group[VDP_SPRITES], spr_main[VDP_SPRITES];
 static int crop, ready;
 static uint32_t bare;                       /* 0 except in tests */
 
@@ -36,6 +39,7 @@ static int alloc_eyes(void)
 
 int stereo_widen(int ext, int max_ext, int pack_scale)
 {
+    g_sprtag_on = stereo_on();              /* off and on again while halted, the tags still hold: see sprtag.c */
     crop = ready = 0;
     if (!stereo_on() || !alloc_eyes()) return ext;
     par.width_px = 320 + 2 * ext;
@@ -58,6 +62,15 @@ int stereo_widen(int ext, int max_ext, int pack_scale)
     return total;
 }
 
+/* From the tags of the table in VRAM, which the frame is drawn from. */
+static void sprite_depths(void)
+{
+    spr_tag t[VDP_SPRITES];
+    uint8_t set[VDP_SPRITES];
+    sprtag_drawn(t, set);
+    stereo_sprites(t, set, VDP_SPRITES, row_disp, spr_disp, spr_group, spr_main);
+}
+
 const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
 {
     static vdp_stereo req;
@@ -67,8 +80,10 @@ const vdp_stereo *stereo_begin_frame(int playfield, int n, int pack_scale)
      * buffers would keep an old picture: ask only for what it will do */
     if (par.scale != (pack_scale ? pack_scale : PLAIN_SCALE)) return NULL;
     if (n > VDP_MAX_W || n - 2 * crop != par.width_px) return NULL;
+    sprite_depths();
     req = (vdp_stereo){ .scale = par.scale, .crop = crop, .line_disp = line_disp,
                         .row_disp = row_disp, .row0 = STEREO_ROW_MIN, .rows = STEREO_ROWS,
+                        .spr_disp = spr_disp, .spr_group = spr_group, .spr_main = spr_main,
                         .fb = { eye_fb[0], eye_fb[1] }, .pitch = EYE_PITCH, .bare = bare };
     live = 1;
     live_scale = par.scale;
