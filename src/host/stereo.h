@@ -59,7 +59,9 @@ void stereo_screen_begin(SDL_Renderer *ren, int *w, int *h);
  * stereo_scale(). 0 when there are none: show the ordinary picture. */
 int  stereo_eye_textures(SDL_Renderer *ren, SDL_Texture *out[2]);
 
-/* A mouse event in the right half as if it were in the left one. */
-void stereo_fold_mouse(SDL_Window *win, SDL_Event *e);
+/* For every event, and with NULL when there are no more (each frame): a mouse
+ * event in the right half becomes one in the left half, and the pointer, which
+ * only one eye sees, hides while it rests. With stereo off, neither. */
+void stereo_mouse(SDL_Window *win, SDL_Event *e);
 
 #endif

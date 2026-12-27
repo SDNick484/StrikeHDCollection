@@ -3,6 +3,8 @@ picture for each eye, side by side, with the overlays the same in both halves.
 
 usage: python -I tools/stereo_window_check.py SHOT [--picture X Y W H]
            [--flat | --hud-box X Y W H] [--eyes PREFIX [--swapped]]
+       python -I tools/stereo_window_check.py SHOT --plain PLAIN [--picture X Y W H]
+           [--hud-box X Y W H]
 
 All rectangles are in pixels of one half, which is half the window wide.
 
@@ -16,6 +18,13 @@ All rectangles are in pixels of one half, which is half the window wide.
 --eyes      the eye pictures --shot-every saved in the same tick, without
             "_L.bmp" and "_R.bmp": the left half must show the left eye.
 --swapped   ... or the right eye, with 3D Swap Eyes on.
+--plain     a screenshot of the same tick with stereo off, in a window half as
+            wide. SHOT must be at 3D Depth 0. Each half must look like PLAIN,
+            in the HUD box if there is one. Use scaling = 3 in both, and
+            minimap = 0, whose markers blink on the wall clock.
+
+Without --eyes, exchanged halves are not noticed. Without --plain, overlays
+that are too dark or too bright in both halves alike (blended twice) are not.
 
 Needs Pillow. Prints one line, or stops at the first failure.
 """
@@ -31,6 +40,8 @@ AROUND = 24             # width of the ring checked around the HUD box
 DIFFER = 0.02           # share of pixels that must differ where there is depth
 OWN_EYE = 0.8           # share of the pixels that tell the eyes apart which must match the right one
 SOLID = 40              # solid overlay pixels a HUD box must have at least
+ROUNDING = 4            # levels a half at depth 0 may be off the ordinary window ...
+STRAY = 0.001           # ... and the share of pixels that may be further off (edges scaled by the software renderer)
 # colours of solid text and bars (draw_hud in src/host/main.c, src/host/menu.c)
 INK = ((196, 164, 98), (232, 226, 210), (118, 150, 64), (242, 178, 58), (214, 74, 52), (150, 148, 132))
 
@@ -150,6 +161,25 @@ def check_eyes(left, right, pic, prefix, swapped):
     return "nearer to its own eye in " + " and ".join(out)
 
 
+def check_plain(left, right, path, box):
+    """Each half at depth 0 against the ordinary window: overlays go through
+    one more texture, which may cost a level or two of rounding and no more."""
+    with Image.open(path) as im:
+        plain = im.convert("RGB")
+    if plain.size != left.size:
+        fail("%s is %dx%d, a half is %dx%d" % ((path,) + plain.size + left.size))
+    area = box_of(*box) if box else (0, 0) + left.size
+    out = []
+    for name, half in (("left", left), ("right", right)):
+        diff = worst(ImageChops.difference(half, plain)).crop(area)
+        share = count(over(diff, ROUNDING)) / (diff.width * diff.height)
+        if share > STRAY:
+            fail("the %s half is not the ordinary window: %.2f%% of the pixels are off by more than %d levels, the worst by %d"
+                 % (name, share * 100, ROUNDING, diff.getextrema()[1]))
+        out.append("%.3f%%" % (share * 100))
+    return "off the ordinary window in %s and %s of the pixels" % tuple(out)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("shot")
@@ -161,7 +191,10 @@ def main():
     ap.add_argument("--see-through", type=float, default=34)
     ap.add_argument("--eyes", metavar="PREFIX")
     ap.add_argument("--swapped", action="store_true")
+    ap.add_argument("--plain", metavar="PLAIN")
     args = ap.parse_args()
+    if args.plain and (args.eyes or args.flat):
+        ap.error("--plain goes with --hud-box and --picture only")
     with Image.open(args.shot) as im:
         img = im.convert("RGB")
     half = img.width // 2
@@ -172,9 +205,9 @@ def main():
     if pic[0] < 0 or pic[1] < 0 or pic[0] + pic[2] > half or pic[1] + pic[3] > img.height:
         fail("the picture %s does not fit in a half of %dx%d" % (pic, half, img.height))
     notes = []
-    check_outside(left, right, pic, args.flat)
+    check_outside(left, right, pic, args.flat or args.plain)
     diff = over(worst(ImageChops.difference(left, right)), 0)
-    if args.flat:
+    if args.flat or args.plain:
         if diff.getbbox():
             fail("the halves differ in %s, %d pixels" % (diff.getbbox(), count(diff)))
         if not over(worst(left), BLACK).getbbox():
@@ -186,7 +219,9 @@ def main():
         if share < DIFFER:
             fail("the halves show the same picture (%.1f%% differs)" % (share * 100))
         notes.append("%.0f%% of the picture differs" % (share * 100))
-    if args.hud_box:
+    if args.plain:
+        notes.append(check_plain(left, right, args.plain, args.hud_box))
+    elif args.hud_box:
         notes.append(check_hud(left, right, pic, args.hud_box, args.see_through))
     if args.eyes:
         notes.append(check_eyes(left, right, pic, args.eyes, args.swapped))

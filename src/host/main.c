@@ -528,6 +528,7 @@ static int load_slot(int slot)
         rw_clear();
         watch_reset = 1;
         load_fresh = 1;                          /* the level it lands in is not a new mission */
+        pic_game = NULL;                         /* the picture is of before: no redraw_halted until the next frame */
         if (diff >= 0) set_difficulty(diff);     /* the save's own difficulty; older saves keep the current one */
         say(slot == RESUME_SLOT ? "Welcome back" : slot ? "State loaded" : "Quick state loaded");
     } else {
@@ -1401,13 +1402,18 @@ static int rewind_step(void)                     /* one step back; 0 at the star
     return 1;
 }
 
-/* The game picture at dst, with its scanlines. S = src_tex's scale, pixels =
- * nearest-neighbour also at a scale (stereo pictures without HD art); same =
- * src_tex was drawn just before (the other half of the window). */
-static void draw_picture(SDL_Texture *src_tex, int S, int pixels, int same, SDL_FRect dst, double dh)
+/* The game picture at dst, with its scanlines. S = src_tex's scale, eye = it is
+ * a stereo picture; same = src_tex was drawn just before (the other half of
+ * the window). */
+static void draw_picture(SDL_Texture *src_tex, int S, int eye, int same, SDL_FRect dst, double dh)
 {
+    int pixels = eye && !hd_on;              /* at a scale, but not HD art: Integer and Pixelated don't filter it */
+    /* Up to a quarter larger, an eye picture needs no extra step below: filtered
+     * directly it looks as sharp (1080 lines), and it is drawn twice a frame.
+     * From about 1440 lines on it would look soft. */
+    double direct = VDP_H * S * (eye ? 1.25 : 1.0);
     SDL_FRect src = { 0, 0, (float)(fb_w * S), (float)(VDP_H * S) };
-    if (g_set.scaling == SCALE_SHARP && S > 1 && dh <= VDP_H * S) {
+    if (g_set.scaling == SCALE_SHARP && S > 1 && dh <= direct) {
         /* HD art already has the detail: just filter it down */
         SDL_SetTextureScaleMode(src_tex, SDL_SCALEMODE_LINEAR);
         SDL_RenderTexture(ren, src_tex, &src, &dst);
@@ -1509,7 +1515,7 @@ static void draw_game(int ow, int oh)
     } else if (g_set.crt && !crt_warned) { crt_warned = 1; say("CRT needs the OpenGL renderer: restart the game to switch"); }
     if (!stereo_split()) { draw_picture(src_tex, S, 0, 0, dst, dh); return; }
     for (int half = 0; half < 2; half++) {
-        draw_picture(eyes ? eye[half] : src_tex, S, eyes && !hd_on, half && !eyes, dst, dh);
+        draw_picture(eyes ? eye[half] : src_tex, S, eyes, half && !eyes, dst, dh);
         dst.x += (float)ow;
     }
 }
@@ -2681,11 +2687,11 @@ static void pump_audio(int keep)
     SDL_SetAudioStreamFrequencyRatio(aud, ratio);
 }
 
-/* SDL_PollEvent for every screen with a mouse. */
+/* SDL_PollEvent for every screen, called until it is empty each frame. */
 static bool poll_event(SDL_Event *e)
 {
-    if (!SDL_PollEvent(e)) return false;
-    stereo_fold_mouse(win, e);
+    if (!SDL_PollEvent(e)) { stereo_mouse(win, NULL); return false; }
+    stereo_mouse(win, e);
     return true;
 }
 
@@ -3361,7 +3367,7 @@ static void amiga_intro(void)
     while (running && t < total && (skip_at < 0 || t < skip_at + 30)) {
         inject_test_input();
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {
+        while (poll_event(&e)) {
             if (e.type == SDL_EVENT_QUIT) running = 0;
             else if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !(e.key.mod & SDL_KMOD_ALT)) ||
                      e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
@@ -3442,7 +3448,7 @@ static int movie_input(int *up, int *down, int *ok, int *back)
 {
     SDL_Event e;
     *up = *down = *ok = *back = 0;
-    while (SDL_PollEvent(&e)) {
+    while (poll_event(&e)) {
         input_event(&e);
         if (e.type == SDL_EVENT_QUIT) { running = 0; *back = 1; }
         else if (e.type == SDL_EVENT_KEY_DOWN) {
@@ -3618,7 +3624,7 @@ static int job_progress(const char *title, const char *line, float frac)
 {
     SDL_Event e;
     int cancel = 0;
-    while (SDL_PollEvent(&e)) {
+    while (poll_event(&e)) {
         if (e.type == SDL_EVENT_QUIT) { running = 0; cancel = 1; }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) cancel = 1;
         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) cancel = 1;
