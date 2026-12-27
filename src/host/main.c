@@ -1644,6 +1644,15 @@ static void present(void)
     }
 }
 
+/* Eye pictures are PNG, which loses nothing: as BMP they are about 7 MB each and filled a disk. */
+static void save_eye_png(const char *path, const uint32_t *px, int w, int h, int pitch)
+{
+    uint8_t *rgb = SDL_malloc((size_t)w * h * 3);
+    if (rgb && SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_XRGB8888, px, pitch * 4, SDL_PIXELFORMAT_RGB24, rgb, w * 3))
+        stbi_write_png(path, w, h, 3, rgb, w * 3);
+    SDL_free(rgb);
+}
+
 static void save_bmp(const char *dir)
 {
     char path[1024];
@@ -1653,10 +1662,8 @@ static void save_bmp(const char *dir)
         : SDL_CreateSurfaceFrom(fb_w, VDP_H, SDL_PIXELFORMAT_XRGB8888, fb, VDP_MAX_W * 4);
     if (s) { SDL_SaveBMP(s, path); SDL_DestroySurface(s); }
     for (int eye = 0; eye < 2 && stereo_live(); eye++) {      /* the true left and right, whatever the swap setting */
-        SDL_snprintf(path, sizeof path, "%s/frame_%06llu_%c.bmp", dir, (unsigned long long)g_frame, eye ? 'R' : 'L');
-        s = SDL_CreateSurfaceFrom(stereo_eye_w(), VDP_H * stereo_scale(), SDL_PIXELFORMAT_XRGB8888,
-                                  (void *)stereo_eye(eye ^ g_set.stereo_swap), stereo_pitch() * 4);
-        if (s) { SDL_SaveBMP(s, path); SDL_DestroySurface(s); }
+        SDL_snprintf(path, sizeof path, "%s/frame_%06llu_%c.png", dir, (unsigned long long)g_frame, eye ? 'R' : 'L');
+        save_eye_png(path, stereo_eye(eye ^ g_set.stereo_swap), stereo_eye_w(), VDP_H * stereo_scale(), stereo_pitch());
     }
 }
 

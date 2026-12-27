@@ -106,7 +106,7 @@ ctest --test-dir build-stereo-tests --output-on-failure --no-tests=error
 
 The checks with ROMs need a built game. `stereo_check.py` and `stereo_window_check.py` also need Pillow.
 
-**Eye pictures.** `--shot-every K DIR` saves `frame_N.bmp` and, on the playfield, `frame_N_L.bmp` and `frame_N_R.bmp` (the true left and right, whatever Swap Eyes says). Use a private settings folder, and put `stereo = 1` in its `DesertStrikeHD/DesertStrikeHD/settings.ini`.
+**Eye pictures.** `--shot-every K DIR` saves `frame_N.bmp` and, on the playfield, `frame_N_L.png` and `frame_N_R.png` (the true left and right, whatever Swap Eyes says). Use a private settings folder, and put `stereo = 1` in its `DesertStrikeHD/DesertStrikeHD/settings.ini`.
 
 ```sh
 mkdir -p check/DesertStrikeHD/DesertStrikeHD check/shots check/dumps
@@ -136,6 +136,12 @@ python3 -I tools/stereo_check.py check/shots --scale 4 --range 19 --converge 0 \
 ```
 
 `--expect-flat` checks a folder that should have no depth.
+
+**Disk use.** One playfield capture (the ordinary BMP and the two PNGs) is about 0.35 MB at 4:3 without a pack, and about 0.85 MB at 32:9, so a long run with a small step still adds up, and the height dumps and the sprite log come on top. Use the largest `--shot-every` step that answers the question, and remove the capture folder when the check is done. `stereo_check.py --delete-checked` removes frames as they pass and keeps the failing ones.
+
+```sh
+rm -rf check
+```
 
 **Heights.** `tools/stereo_heights_check.py rom/desert_strike.bin inputs.txt` flies a scripted input file and compares the heights with the game's own tables. `--widescreen 4` checks 32:9, and `--destroy` checks that a destroyed building loses its height. A review noted that one Urban Strike campaign 6 sweep fails it, for a reason not yet traced.
 

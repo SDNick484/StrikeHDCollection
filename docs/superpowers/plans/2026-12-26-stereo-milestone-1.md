@@ -214,9 +214,9 @@ int  stereo_pitch(void);
   - `on_vblank` sets `ropts.stereo` only when stereo is on, the playfield is up (`play`), and the launcher background and sandbox are not running. The painted world planes are used whenever stereo is live, at every width, so the margin columns hold real map.
   - Off the playfield `stereo_live()` is 0.
   - Changing any of the four settings in the menu takes effect on the next frame, through `apply_settings`.
-  - `save_bmp` (the `--shot-every` path): when `stereo_live()`, it also writes `frame_NNNNNN_L.bmp` and `frame_NNNNNN_R.bmp` (eye pictures before the swap setting is applied). The ordinary `frame_NNNNNN.bmp` is still written.
+  - `save_bmp` (the `--shot-every` path): when `stereo_live()`, it also writes `frame_NNNNNN_L.png` and `frame_NNNNNN_R.png` (eye pictures before the swap setting is applied). The ordinary `frame_NNNNNN.bmp` is still written.
 
-- [ ] **Step 1: Write `tools/stereo_check.py`** (Pillow; run with `python -I`). Usage: `stereo_check.py DIR --scale S --range R --converge C [--expect-flat]`. For every `frame_*_L.bmp` in `DIR` with its `_R` partner and the ordinary frame:
+- [ ] **Step 1: Write `tools/stereo_check.py`** (Pillow; run with `python -I`). Usage: `stereo_check.py DIR --scale S --range R --converge C [--expect-flat]`. For every `frame_*_L.png` in `DIR` with its `_R` partner and the ordinary frame:
   - with `--range 0`: left and right are identical, and equal the ordinary frame enlarged `S` times (nearest);
   - otherwise, for a sample of lines, the horizontal offset that best aligns the right eye line with the left eye line (search -64 to +64 sub-pixels, exact match of at least 90 percent of the overlapping pixels) equals the expected disparity for that line, computed with the same formula as `stereo_ground_disp`;
   - no column of either eye is a single colour over all lines (Review Focus 1);
